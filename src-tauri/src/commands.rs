@@ -1,0 +1,381 @@
+use crate::config;
+use crate::daily::{compute_daily_spot, resolve_city_codes};
+use crate::media;
+use crate::models::{
+    AppConfig, DailySpotResponse, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
+    RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord,
+};
+use crate::poi::{fetch_city_center, fetch_city_poi_network, maybe_start_prefetch, persist_city_poi, spawn_prefetch};
+use crate::routes;
+use crate::state::AppState;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+#[tauri::command]
+pub fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, String> {
+    state
+        .with_config(|c| SetupStatus {
+            onboarding_complete: c.onboarding_complete,
+            storage_root: c.storage_root.clone(),
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pick_storage_directory(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择数据存储目录")
+        .blocking_pick_folder();
+    Ok(picked.map(|p| p.to_string()))
+}
+
+#[tauri::command]
+pub fn initialize_storage(state: State<'_, AppState>, path: String) -> Result<AppConfig, String> {
+    let root = PathBuf::from(&path);
+    let mut config = config::load_config(&root).unwrap_or_else(|_| AppConfig::default());
+    config.storage_root = Some(path);
+    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    if let Ok(root) = state.storage_root() {
+        let loaded = config::load_config(&root).map_err(|e| e.to_string())?;
+        *state.config.lock().unwrap() = loaded.clone();
+        return Ok(loaded);
+    }
+    state.with_config(|c| c.clone()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    let old_recommendation = state
+        .with_config(|c| c.recommendation.clone())
+        .map_err(|e| e.to_string())?;
+    state.update_config(config.clone()).map_err(|e| e.to_string())?;
+    if config.recommendation != old_recommendation {
+        let city_codes = resolve_city_codes(&state.regions, &config.recommendation);
+        spawn_prefetch(state.app.clone(), city_codes);
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn get_regions(state: State<'_, AppState>) -> Result<RegionsData, String> {
+    Ok(state.regions.data().clone())
+}
+
+#[tauri::command]
+pub fn get_pois_by_city(state: State<'_, AppState>, city_code: String) -> Result<Vec<PoiRecord>, String> {
+    state
+        .with_db(|db| db.get_pois_by_city(&city_code))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_city_center(state: State<'_, AppState>, city_code: String) -> Result<[f64; 2], String> {
+    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
+    let (lng, lat) = fetch_city_center(&amap_key, &city_code)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok([lng, lat])
+}
+
+#[tauri::command]
+pub async fn ensure_city_poi(
+    state: State<'_, AppState>,
+    city_code: String,
+    rebuild: Option<bool>,
+) -> Result<usize, String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
+    let rebuild = rebuild.unwrap_or(false);
+    let collected = fetch_city_poi_network(&state.regions, &amap_key, &city_code)
+        .await
+        .map_err(|e| e.to_string())?;
+    let count = state
+        .with_db(|db| persist_city_poi(db, &city_code, rebuild, &collected, &root))
+        .map_err(|e| e.to_string())?;
+    let recommendation = state
+        .with_config(|c| c.recommendation.clone())
+        .map_err(|e| e.to_string())?;
+    let _ = state.with_db(|db| {
+        crate::daily::try_lock_after_poi_fetch(db, &state.regions, &recommendation)
+    });
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn ensure_poi_prefetch(state: State<'_, AppState>) -> Result<bool, String> {
+    maybe_start_prefetch(state.app.clone()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn start_poi_prefetch(state: State<'_, AppState>) -> Result<(), String> {
+    let recommendation = state
+        .with_config(|c| c.recommendation.clone())
+        .map_err(|e| e.to_string())?;
+    let city_codes = resolve_city_codes(&state.regions, &recommendation);
+    spawn_prefetch(state.app.clone(), city_codes);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_daily_spot(state: State<'_, AppState>) -> Result<DailySpotResponse, String> {
+    let recommendation = state
+        .with_config(|c| c.recommendation.clone())
+        .map_err(|e| e.to_string())?;
+    state
+        .with_db(|db| compute_daily_spot(db, &state.regions, &recommendation))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_routes(
+    state: State<'_, AppState>,
+    keyword: String,
+    force_refresh: Option<bool>,
+) -> Result<RouteSearchResponse, String> {
+    let force_refresh = force_refresh.unwrap_or(false);
+    let providers: HashMap<String, bool> = state
+        .with_config(|c| {
+            c.route_providers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.enabled))
+                .collect()
+        })
+        .map_err(|e| e.to_string())?;
+    let cache = {
+        let guard = state.route_cache.lock().unwrap();
+        guard
+            .as_ref()
+            .ok_or_else(|| "cache not initialized".to_string())?
+            .clone()
+    };
+    let mut response = routes::search_all(&cache, &keyword, &providers, force_refresh)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .with_db(|db| {
+            routes::enrich_search_response(db, &mut response);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(response)
+}
+
+#[tauri::command]
+pub async fn get_route_detail(
+    state: State<'_, AppState>,
+    provider: String,
+    external_id: String,
+    force_refresh: Option<bool>,
+) -> Result<NormalizedRoute, String> {
+    let force_refresh = force_refresh.unwrap_or(false);
+    let cache = {
+        let guard = state.route_cache.lock().unwrap();
+        guard
+            .as_ref()
+            .ok_or_else(|| "cache not initialized".to_string())?
+            .clone()
+    };
+    let mut route = routes::get_detail(&cache, &provider, &external_id, force_refresh)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .with_db(|db| {
+            routes::enrich_route(db, &mut route);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(route)
+}
+
+#[tauri::command]
+pub fn toggle_spot_favorite(state: State<'_, AppState>, poi: PoiRecord) -> Result<bool, String> {
+    state
+        .with_db(|db| db.toggle_spot_favorite(&poi))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_spot_visited(state: State<'_, AppState>, poi: PoiRecord) -> Result<bool, String> {
+    state
+        .with_db(|db| db.toggle_spot_visited(&poi))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_route_favorite(state: State<'_, AppState>, route: NormalizedRoute) -> Result<bool, String> {
+    state
+        .with_db(|db| db.toggle_route_favorite(&route))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_route_visited(state: State<'_, AppState>, route: NormalizedRoute) -> Result<bool, String> {
+    state
+        .with_db(|db| db.toggle_route_visited(&route))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_spot_records(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<Vec<SpotRecord>, String> {
+    let (favorited, visited) = match mode.as_str() {
+        "favorites" => (Some(true), None),
+        "history" => (None, Some(true)),
+        _ => (None, None),
+    };
+    state
+        .with_db(|db| db.get_spots(favorited, visited))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_route_records(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<Vec<RouteRecord>, String> {
+    let (favorited, visited) = match mode.as_str() {
+        "favorites" => (Some(true), None),
+        "history" => (None, Some(true)),
+        _ => (None, None),
+    };
+    state
+        .with_db(|db| db.get_routes(favorited, visited))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_note(
+    state: State<'_, AppState>,
+    entity_type: String,
+    entity_id: String,
+    content: String,
+) -> Result<NoteRecord, String> {
+    state
+        .with_db(|db| db.add_note(&entity_type, &entity_id, &content))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_notes(
+    state: State<'_, AppState>,
+    entity_type: String,
+    entity_id: String,
+) -> Result<Vec<NoteRecord>, String> {
+    state
+        .with_db(|db| db.get_notes(&entity_type, &entity_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn upload_spot_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    spot_id: String,
+) -> Result<MediaRecord, String> {
+    upload_media(app, state, "spot", spot_id).await
+}
+
+#[tauri::command]
+pub async fn upload_route_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    route_id: String,
+) -> Result<MediaRecord, String> {
+    upload_media(app, state, "route", route_id).await
+}
+
+async fn upload_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entity_type: &str,
+    entity_id: String,
+) -> Result<MediaRecord, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("media", &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "avi", "mkv", "webm"])
+        .set_title("选择照片或视频")
+        .blocking_pick_file();
+    let picked = picked.ok_or_else(|| "未选择文件".to_string())?;
+    let picked_path = picked
+        .into_path()
+        .map_err(|e| format!("无效的文件路径: {e}"))?;
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    let (relative, media_type) =
+        media::save_media_from_path(&root, entity_type, &entity_id, &picked_path)
+            .map_err(|e| e.to_string())?;
+    state
+        .with_db(|db| db.add_media(entity_type, &entity_id, &relative, &media_type))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_media(
+    state: State<'_, AppState>,
+    entity_type: String,
+    entity_id: String,
+) -> Result<Vec<MediaRecord>, String> {
+    state
+        .with_db(|db| db.get_media(&entity_type, &entity_id))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_route_cache(state: State<'_, AppState>) -> Result<(), String> {
+    let cache = state.route_cache.lock().unwrap();
+    let cache = cache.as_ref().ok_or_else(|| "cache not initialized".to_string())?;
+    cache.clear_all().map_err(|e| e.to_string())?;
+    state
+        .with_db(|db| db.clear_route_cache_index())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn rebuild_city_poi_cache(
+    state: State<'_, AppState>,
+    city_code: String,
+) -> Result<usize, String> {
+    ensure_city_poi(state, city_code, Some(true)).await
+}
+
+#[tauri::command]
+pub fn change_storage_root(state: State<'_, AppState>, path: String) -> Result<AppConfig, String> {
+    let root = PathBuf::from(&path);
+    let mut config = config::load_config(&root).unwrap_or_else(|_| AppConfig::default());
+    config.storage_root = Some(path);
+    config.onboarding_complete = true;
+    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn complete_onboarding(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    let root = config
+        .storage_root
+        .as_ref()
+        .ok_or_else(|| "请先选择存储目录".to_string())?;
+    let root = PathBuf::from(root);
+    let mut config = config;
+    config.onboarding_complete = true;
+    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    let city_codes = crate::daily::resolve_city_codes(&state.regions, &config.recommendation);
+    spawn_prefetch(state.app.clone(), city_codes);
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn get_media_absolute_path(state: State<'_, AppState>, relative: String) -> Result<String, String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    Ok(media::absolute_media_path(&root, &relative).to_string_lossy().to_string())
+}

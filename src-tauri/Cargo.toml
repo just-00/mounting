@@ -1,0 +1,38 @@
+[package]
+name = "mounting"
+version = "0.1.0"
+description = "mounting - outdoor hiking record app"
+authors = ["you"]
+edition = "2021"
+default-run = "mounting"
+
+[lib]
+name = "mounting_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "route_provider_test"
+path = "src/bin/route_provider_test.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "cookies"], default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+image = "0.25"
+thiserror = "1"
+anyhow = "1"
+regex = "1"
+scraper = "0.22"
+urlencoding = "2"

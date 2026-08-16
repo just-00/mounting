@@ -1,0 +1,158 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabConfig {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct RecommendationConfig {
+    pub provinces: Vec<String>,
+    pub cities: std::collections::HashMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteProviderConfig {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub version: u32,
+    pub app_name: String,
+    pub storage_root: Option<String>,
+    pub amap_key: String,
+    pub onboarding_complete: bool,
+    pub tabs: Vec<TabConfig>,
+    pub recommendation: RecommendationConfig,
+    pub route_providers: std::collections::HashMap<String, RouteProviderConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CityRef {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProvinceRef {
+    pub code: String,
+    pub name: String,
+    pub cities: Vec<CityRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegionsData {
+    pub version: String,
+    pub provinces: Vec<ProvinceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoiRecord {
+    pub poi_id: String,
+    pub name: String,
+    pub city_code: String,
+    pub city_name: String,
+    pub province_name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub address: String,
+    pub types: String,
+    pub cover_url: String,
+    pub favorited: bool,
+    pub visited: bool,
+    pub spot_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailySpotResponse {
+    pub status: String,
+    pub poi: Option<PoiRecord>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizedRoute {
+    pub id: String,
+    pub provider: String,
+    pub external_id: String,
+    pub title: String,
+    pub distance: Option<f64>,
+    pub elevation_gain: Option<f64>,
+    pub duration: Option<String>,
+    pub difficulty: Option<String>,
+    pub cover_url: Option<String>,
+    pub track_preview_url: Option<String>,
+    pub source_url: String,
+    pub popularity: Option<i64>,
+    pub favorited: bool,
+    pub visited: bool,
+    pub route_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteSearchResponse {
+    pub routes: Vec<NormalizedRoute>,
+    pub provider_errors: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotRecord {
+    pub id: String,
+    pub poi_id: String,
+    pub name: String,
+    pub city_name: String,
+    pub province_name: String,
+    pub cover_url: String,
+    pub favorited: bool,
+    pub visited: bool,
+    pub visited_at: Option<String>,
+    pub favorited_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteRecord {
+    pub id: String,
+    pub provider: String,
+    pub external_id: String,
+    pub title: String,
+    pub distance: Option<f64>,
+    pub elevation_gain: Option<f64>,
+    pub duration: Option<String>,
+    pub difficulty: Option<String>,
+    pub cover_url: Option<String>,
+    pub track_preview_url: Option<String>,
+    pub source_url: String,
+    pub favorited: bool,
+    pub visited: bool,
+    pub visited_at: Option<String>,
+    pub favorited_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteRecord {
+    pub id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaRecord {
+    pub id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub file_path: String,
+    pub media_type: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupStatus {
+    pub onboarding_complete: bool,
+    pub storage_root: Option<String>,
+}
