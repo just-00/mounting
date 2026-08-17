@@ -26,7 +26,46 @@ impl RouteCache {
         self.dir.join(format!("{}.json", Self::hash_key(key)))
     }
 
-    pub fn read_search(&self, provider: &str, keyword: &str) -> Result<Option<Vec<NormalizedRoute>>> {
+    pub fn read_search(
+        &self,
+        provider: &str,
+        keyword: &str,
+        page: u32,
+    ) -> Result<Option<(Vec<NormalizedRoute>, crate::models::RoutePagination)>> {
+        let key = format!("search:{provider}:{keyword}:p{page}");
+        let path = self.cache_path(&key);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&path).context("read route cache")?;
+        let payload: CachePayload<SearchCacheEntry> = serde_json::from_str(&text)?;
+        if Self::is_expired(&payload.expires_at) {
+            let _ = fs::remove_file(path);
+            return Ok(None);
+        }
+        Ok(Some((payload.data.routes, payload.data.pagination)))
+    }
+
+    pub fn write_search(
+        &self,
+        provider: &str,
+        keyword: &str,
+        page: u32,
+        routes: &[NormalizedRoute],
+        pagination: &crate::models::RoutePagination,
+    ) -> Result<()> {
+        let key = format!("search:{provider}:{keyword}:p{page}");
+        self.write(
+            &key,
+            &SearchCacheEntry {
+                routes: routes.to_vec(),
+                pagination: pagination.clone(),
+            },
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn read_search_legacy(&self, provider: &str, keyword: &str) -> Result<Option<Vec<NormalizedRoute>>> {
         let key = format!("search:{provider}:{keyword}");
         let path = self.cache_path(&key);
         if !path.exists() {
@@ -41,7 +80,8 @@ impl RouteCache {
         Ok(Some(payload.data))
     }
 
-    pub fn write_search(&self, provider: &str, keyword: &str, routes: &[NormalizedRoute]) -> Result<()> {
+    #[allow(dead_code)]
+    pub fn write_search_legacy(&self, provider: &str, keyword: &str, routes: &[NormalizedRoute]) -> Result<()> {
         let key = format!("search:{provider}:{keyword}");
         self.write(&key, routes)
     }
@@ -96,6 +136,12 @@ impl RouteCache {
         }
         Ok(())
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SearchCacheEntry {
+    routes: Vec<NormalizedRoute>,
+    pagination: crate::models::RoutePagination,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

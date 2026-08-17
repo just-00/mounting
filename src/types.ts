@@ -80,6 +80,20 @@ export interface NormalizedRoute {
 export interface RouteSearchResponse {
   routes: NormalizedRoute[];
   provider_errors: Record<string, string>;
+  pagination?: Record<string, RoutePagination>;
+}
+
+export interface RoutePagination {
+  page: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+
+export interface TwoBuluSessionStatus {
+  configured: boolean;
+  updated_at: string | null;
+  hint: string;
 }
 
 export interface SpotRecord {

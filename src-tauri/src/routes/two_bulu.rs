@@ -1,11 +1,13 @@
-use crate::models::NormalizedRoute;
-use anyhow::{bail, Result};
+use crate::models::{NormalizedRoute, RoutePagination, TwoBuluSessionStatus};
+use anyhow::{bail, Context, Result};
 use regex::Regex;
 use reqwest::Client;
 use scraper::{Html, Selector};
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SEARCH_URL: &str = "https://www.2bulu.com/track/track_search_result.htm";
 const SEARCH_PAGE_URL: &str = "https://www.2bulu.com/track/search.htm";
 const SITE_ORIGIN: &str = "https://www.2bulu.com";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -21,59 +23,80 @@ impl TwoBuluProvider {
         "两步路"
     }
 
-    pub async fn search(client: &Client, keyword: &str) -> Result<Vec<NormalizedRoute>> {
-        warm_up_search_session(client, keyword).await?;
-        let params = [
-            ("areaId", ""),
-            ("firstFindPageTime", ""),
-            ("key", keyword),
-            ("maxMileage", ""),
-            ("minMileage", ""),
-            ("pageNumber", "1"),
-            ("parentId", ""),
-            ("sortType", "0"),
-            ("trackType", ""),
-        ];
-        let html = apply_ajax_headers(client.post(SEARCH_URL))
-            .header("accept", "application/json, text/plain, */*")
-            .header("accept-encoding", "gzip, deflate, br, zstd")
-            .header("accept-language", "zh-CN,zh;q=0.9,ja;q=0.8")
-            .header("cache-control", "no-cache")
-            .header("connection", "keep-alive")
-            .header("content-type", "application/json")
-            .header("host", "www.2bulu.com")
-            .header("origin", "https://www.2bulu.com")
-            .header(
-                "sec-ch-ua",
-                "\"Not=A?Brand\";v=\"99\", \"Google Chrome\";v=\"151\", \"Chromium\";v=\"151\"",
-            )
-            .header("sec-ch-ua-mobile", "?0")
-            .header("sec-ch-ua-platform", "\"Windows\"")
-            .header("sec-fetch-dest", "empty")
-            .header("sec-fetch-mode", "cors")
-            .header("sec-fetch-site", "same-origin")
-            .header(
-                "user-agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
-            )
-            .header(
-                "Referer",
-                "https://www.2bulu.com/track/search-%25E8%25A5%25BF%25E6%25B9%2596.htm",
-            )
-            .header(
-                "Cookie",
-                "sl-session=YhacBhOZgmoD5HTMKphXkQ==; _c_WBKFRo=XkBBZK84515JT7vtCdQzjq7Lkx46KWpD7LdHHUIq; sl-challenge-server=cloud; sl_jwt_session=nYGo/VAJ4oQgDjztEqfgI52deQKPr0s/EX6fjdk8Kot+HWSvaX8ImqCFjO+504ym; Hm_lvt_bed4e06c9c336e6fec0b7611aeefdc73=1786857369,1786889160; HMACCOUNT=1ABC0D74F74A0646; SESSION=ZWRlMWM4ODMtNjc2OC00MDdlLTg4MWYtNTBjMzAxYTZlMzlh; Hm_lpvt_bed4e06c9c336e6fec0b7611aeefdc73=1786892440; sl_jwt_sign=IU7c+uK6HYdwP8qmElBk95aQmC6c7XD3GTIYiISY8Zc+TTWhahjWKHZr/0LF7PI0rnB061FgAhKULGPQCCrVrNFQ3alB83ifwscKH8LcCfVzEptGzvhtQV2DtZcYQh0d",
-            )
-            .form(&params)
-            .send()
-            .await?
-            .text()
-            .await?;
-        println!("{}", html);
-        if is_blocked_page(&html) {
-            bail!("两步路启用了反爬验证，暂时无法获取搜索结果");
+    pub async fn search(
+        storage_root: &Path,
+        keyword: &str,
+        page: u32,
+    ) -> Result<(Vec<NormalizedRoute>, RoutePagination)> {
+        ensure_cache_dir(storage_root)?;
+
+        let script = sign_script_path()?;
+        let cookies_dir = cache_dir(storage_root);
+        let page_arg = page.max(1).to_string();
+        let output = tokio::process::Command::new("node")
+            .arg(&script)
+            .arg("search")
+            .arg("--json")
+            .arg("--auto-refresh-cookies")
+            .arg("--cookies-dir")
+            .arg(&cookies_dir)
+            .arg("--page")
+            .arg(&page_arg)
+            .arg(keyword)
+            .output()
+            .await
+            .with_context(|| format!("启动 node 失败，请确认已安装 Node.js: {}", script.display()))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.trim().is_empty() {
+            eprintln!("[2bulu] {stderr}");
         }
-        parse_search_html(&html)
+
+        if !output.status.success() {
+            let message = parse_sidecar_error(&stdout, &stderr)
+                .unwrap_or_else(|| format!("node 退出码 {}", output.status.code().unwrap_or(-1)));
+            bail!(message);
+        }
+
+        let json_line = stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('{'))
+            .last()
+            .unwrap_or(stdout.trim());
+
+        let payload: SidecarSearchResponse = serde_json::from_str(json_line)
+            .with_context(|| format!("解析两步路搜索结果失败: {json_line}"))?;
+
+        if !payload.ok {
+            bail!(payload.error.unwrap_or_else(|| "两步路搜索失败".into()));
+        }
+
+        if payload.status == Some(403) || is_blocked_page(&payload.body) {
+            bail!("两步路会话刷新失败，请在弹出的浏览器窗口完成验证后重试");
+        }
+
+        if is_login_required_page(&payload.body) {
+            bail!("两步路分页会话无效，请从第一页重新搜索");
+        }
+
+        let status = payload.status.unwrap_or(0);
+        if status != 200 {
+            bail!("两步路搜索失败: HTTP {status}");
+        }
+
+        let routes = parse_search_html(&payload.body)?;
+        let pagination = payload
+            .pagination
+            .map(Into::into)
+            .unwrap_or(RoutePagination {
+                page,
+                total_pages: page,
+                has_next: false,
+                has_prev: page > 1,
+            });
+        Ok((routes, pagination))
     }
 
     pub async fn detail(client: &Client, external_id: &str) -> Result<NormalizedRoute> {
@@ -92,28 +115,198 @@ impl TwoBuluProvider {
     }
 }
 
+pub fn cache_dir(storage_root: &Path) -> PathBuf {
+    storage_root.join("cache").join("2bulu")
+}
+
+pub fn cookies_file(storage_root: &Path) -> PathBuf {
+    cache_dir(storage_root).join("cookies.json")
+}
+
+pub fn ensure_cache_dir(storage_root: &Path) -> Result<PathBuf> {
+    let dir = cache_dir(storage_root);
+    fs::create_dir_all(&dir).context("create 2bulu cache dir")?;
+    try_seed_cookies(storage_root)?;
+    Ok(dir)
+}
+
+/// 若 App 数据目录尚无 cookie，尝试从开发目录 `sign/cookies.json` 复制。
+pub fn try_seed_cookies(storage_root: &Path) -> Result<()> {
+    let target = cookies_file(storage_root);
+    if target.exists() {
+        return Ok(());
+    }
+    for candidate in dev_cookie_candidates() {
+        if candidate.exists() {
+            fs::copy(&candidate, &target).with_context(|| {
+                format!(
+                    "copy dev cookies from {} to {}",
+                    candidate.display(),
+                    target.display()
+                )
+            })?;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn dev_cookie_candidates() -> Vec<PathBuf> {
+    let sign_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign");
+    vec![
+        sign_dir.join("cookies.json"),
+        sign_dir.join(".cookies.json"),
+    ]
+}
+
+pub fn session_status(storage_root: &Path) -> Result<TwoBuluSessionStatus> {
+    ensure_cache_dir(storage_root)?;
+    let file = cookies_file(storage_root);
+    if !file.exists() {
+        return Ok(TwoBuluSessionStatus {
+            configured: false,
+            updated_at: None,
+            hint: "未配置。请从浏览器 DevTools 复制 Cookie 并粘贴导入。".into(),
+        });
+    }
+
+    let text = fs::read_to_string(&file).context("read 2bulu cookies")?;
+    let cookies: Vec<CookieRecord> = serde_json::from_str(&text).context("parse 2bulu cookies")?;
+    let has_jwt = cookies.iter().any(|c| c.name == "sl_jwt_session" && !c.value.is_empty())
+        && cookies.iter().any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
+
+    let updated_at = fs::metadata(&file)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .map(|time| {
+            chrono::DateTime::<chrono::Local>::from(time)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        });
+
+    Ok(TwoBuluSessionStatus {
+        configured: has_jwt,
+        updated_at,
+        hint: if has_jwt {
+            "已配置。搜索时会自动使用缓存 Cookie，并在响应 Set-Cookie 后更新。".into()
+        } else {
+            "Cookie 文件存在但缺少 sl_jwt_session / sl_jwt_sign，请重新导入。".into()
+        },
+    })
+}
+
+pub fn import_cookies_from_header(storage_root: &Path, header: &str) -> Result<()> {
+    ensure_cache_dir(storage_root)?;
+    let cookies = parse_cookie_header(header);
+    if cookies.is_empty() {
+        bail!("Cookie 字符串为空或格式无效");
+    }
+    let has_session = cookies.iter().any(|c| c.name == "sl_jwt_session" && !c.value.is_empty());
+    let has_sign = cookies.iter().any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
+    if !has_session || !has_sign {
+        bail!("Cookie 必须包含 sl_jwt_session 和 sl_jwt_sign");
+    }
+    let file = cookies_file(storage_root);
+    let text = serde_json::to_string_pretty(&cookies).context("serialize cookies")?;
+    fs::write(&file, text).context("write 2bulu cookies")?;
+    Ok(())
+}
+
 fn track_detail_url(external_id: &str) -> String {
     format!("{SITE_ORIGIN}/track/t-{external_id}.htm")
 }
 
-fn search_referer(keyword: &str) -> String {
-    format!(
-        "{SEARCH_PAGE_URL}?keyword={}",
-        urlencoding::encode(keyword)
-    )
+fn parse_sidecar_error(stdout: &str, stderr: &str) -> Option<String> {
+    for text in [stdout, stderr] {
+        for line in text.lines().map(str::trim).filter(|line| line.starts_with('{')) {
+            if let Ok(payload) = serde_json::from_str::<SidecarSearchResponse>(line) {
+                if !payload.ok {
+                    return payload.error;
+                }
+            }
+        }
+    }
+    None
 }
 
-async fn warm_up_search_session(client: &Client, keyword: &str) -> Result<()> {
-    let _ = apply_document_headers(client.get(SEARCH_PAGE_URL))
-        .header("Sec-Fetch-Site", "none")
-        .send()
-        .await?;
-    let _ = apply_document_headers(client.get(search_referer(keyword)))
-        .header("Referer", SEARCH_PAGE_URL)
-        .header("Sec-Fetch-Site", "same-origin")
-        .send()
-        .await?;
-    Ok(())
+fn sign_script_path() -> Result<PathBuf> {
+    if let Ok(custom) = std::env::var("MOUNTING_SIGN_SCRIPT") {
+        let path = PathBuf::from(custom);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign/run.mjs");
+    if script.exists() {
+        return Ok(script);
+    }
+
+    bail!("找不到 sign/run.mjs，请确认项目 sign 目录存在");
+}
+
+fn parse_cookie_header(header: &str) -> Vec<CookieRecord> {
+    header
+        .split(';')
+        .filter_map(|part| {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (name, value) = trimmed.split_once('=')?;
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(CookieRecord {
+                name: name.to_string(),
+                value: value.to_string(),
+                domain: "www.2bulu.com".into(),
+                path: "/".into(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct SidecarPagination {
+    page: u32,
+    total_pages: u32,
+    has_next: bool,
+    has_prev: bool,
+}
+
+impl From<SidecarPagination> for RoutePagination {
+    fn from(value: SidecarPagination) -> Self {
+        Self {
+            page: value.page,
+            total_pages: value.total_pages,
+            has_next: value.has_next,
+            has_prev: value.has_prev,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SidecarSearchResponse {
+    ok: bool,
+    #[serde(default)]
+    status: Option<u16>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    pagination: Option<SidecarPagination>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct CookieRecord {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
 }
 
 fn apply_browser_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -143,21 +336,15 @@ fn apply_document_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestB
         .header("Sec-Fetch-User", "?1")
 }
 
-fn apply_ajax_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    apply_browser_headers(builder)
-        .header("Accept", "text/html, */*; q=0.01")
-        .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("Sec-Fetch-Dest", "empty")
-        .header("Sec-Fetch-Mode", "cors")
-        .header("Sec-Fetch-Site", "same-origin")
-}
-
 fn is_blocked_page(html: &str) -> bool {
     html.contains("safeline")
         || html.contains("SafeLine")
         || html.contains("slg-bg")
         || html.contains("SafeLineChallenge")
+}
+
+fn is_login_required_page(html: &str) -> bool {
+    html.contains("请先登录")
 }
 
 fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
@@ -172,7 +359,7 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
     let s4_sel = Selector::parse(".s4").unwrap();
     let mut routes = Vec::new();
 
-    for item in document.select(&item_sel).take(20) {
+    for item in document.select(&item_sel) {
         let Some(link) = item.select(&link_sel).next() else {
             continue;
         };
@@ -451,11 +638,19 @@ mod tests {
         assert!(!is_blocked_page(SEARCH_HTML));
     }
 
+    #[test]
+    fn is_login_required_page_detects_login_prompt() {
+        assert!(is_login_required_page("<p>请先登录！</p>"));
+        assert!(!is_login_required_page(SEARCH_HTML));
+    }
+
     #[tokio::test]
-    #[ignore = "需要联网，手动执行: cargo test two_bulu_live -- --ignored --nocapture"]
+    #[ignore = "需要联网与 cookies.json，手动执行: cargo test two_bulu_live -- --ignored --nocapture"]
     async fn two_bulu_live_search() {
-        let client = client().unwrap();
-        let routes = TwoBuluProvider::search(&client, "西湖").await.unwrap();
-        assert!(!routes.is_empty(), "两步路搜索应返回结果");
+        let storage_root = std::env::var("MOUNTING_STORAGE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign"));
+        let routes = TwoBuluProvider::search(&storage_root, "西湖", 1).await.unwrap();
+        assert!(!routes.0.is_empty(), "两步路搜索应返回结果");
     }
 }

@@ -1,5 +1,6 @@
 use crate::db::Database;
 use crate::models::{DailySpotResponse, RecommendationConfig};
+use crate::poi::normalize_poi_cover;
 use crate::regions::Regions;
 use anyhow::Result;
 use chrono::Local;
@@ -28,7 +29,7 @@ pub fn compute_daily_spot(
         if let Some(poi) = db.get_poi_by_id(&poi_id)? {
             return Ok(DailySpotResponse {
                 status: "ready".into(),
-                poi: Some(poi),
+                poi: Some(normalize_poi_cover(poi)),
                 message: None,
             });
         }
@@ -56,11 +57,13 @@ pub fn compute_daily_spot(
     let index = deterministic_index(&today, &snapshot, candidates.len());
     let chosen = &candidates[index];
     db.set_daily_recommendation(&today, &chosen.poi_id, &snapshot)?;
-    let poi = db.get_poi_by_id(&chosen.poi_id)?.unwrap_or_else(|| chosen.clone());
+    let poi = db
+        .get_poi_by_id(&chosen.poi_id)?
+        .unwrap_or_else(|| chosen.clone());
 
     Ok(DailySpotResponse {
         status: "ready".into(),
-        poi: Some(poi),
+        poi: Some(normalize_poi_cover(poi)),
         message: None,
     })
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, providerLabel } from "../api";
+import { openRouteDetail } from "../routeDetail";
 import type { NormalizedRoute } from "../types";
 import { RouteCard } from "./RouteCard";
 import { RouteDetailModal } from "./RouteDetailModal";
@@ -33,7 +34,9 @@ export function RoutesPage() {
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") search();
+                if (e.key === "Enter") {
+                  search();
+                }
               }}
               placeholder="输入路线名称、山名、地点"
               style={{ flex: 1 }}
@@ -70,10 +73,7 @@ export function RoutesPage() {
                 await api.toggleRouteVisited(route);
                 await search();
               }}
-              onOpenDetail={async () => {
-                const detail = await api.getRouteDetail(route.provider, route.external_id);
-                setDetailRoute(detail);
-              }}
+              onOpenDetail={() => openRouteDetail(route, setDetailRoute)}
             />
           ))}
           {!routes.length && <div className="empty-state">输入关键词后按 Enter 搜索</div>}

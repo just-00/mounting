@@ -11,6 +11,7 @@ import type {
   RouteSearchResponse,
   SetupStatus,
   SpotRecord,
+  TwoBuluSessionStatus,
 } from "./types";
 
 export const api = {
@@ -31,8 +32,8 @@ export const api = {
   ensurePoiPrefetch: () => invoke<boolean>("ensure_poi_prefetch"),
   startPoiPrefetch: () => invoke<void>("start_poi_prefetch"),
   getDailySpot: () => invoke<DailySpotResponse>("get_daily_spot"),
-  searchRoutes: (keyword: string, forceRefresh?: boolean) =>
-    invoke<RouteSearchResponse>("search_routes", { keyword, forceRefresh }),
+  searchRoutes: (keyword: string, forceRefresh?: boolean, page?: number) =>
+    invoke<RouteSearchResponse>("search_routes", { keyword, forceRefresh, page }),
   getRouteDetail: (provider: string, externalId: string, forceRefresh?: boolean) =>
     invoke<NormalizedRoute>("get_route_detail", {
       provider,
@@ -68,8 +69,12 @@ export const api = {
     invoke<number>("rebuild_city_poi_cache", { cityCode }),
   changeStorageRoot: (path: string) =>
     invoke<AppConfig>("change_storage_root", { path }),
+  getTwoBuluSessionStatus: () =>
+    invoke<TwoBuluSessionStatus>("get_two_bulu_session_status"),
+  importTwoBuluCookies: (cookieHeader: string) =>
+    invoke<TwoBuluSessionStatus>("import_two_bulu_cookies", { cookieHeader }),
 };
 
 export function providerLabel(id: string): string {
-  return id === "2bulu" ? "两步路" : id === "sixfoot" ? "六只脚" : id;
+  return id === "2bulu" ? "两步路" : id;
 }

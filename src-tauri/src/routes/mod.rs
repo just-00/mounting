@@ -1,5 +1,4 @@
 pub mod aggregator;
-pub mod sixfoot;
 pub mod two_bulu;
 
 pub use aggregator::get_detail;

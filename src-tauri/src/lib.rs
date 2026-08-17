@@ -18,6 +18,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone())?);
             let handle = app.handle().clone();
@@ -41,6 +42,8 @@ pub fn run() {
             commands::get_daily_spot,
             commands::search_routes,
             commands::get_route_detail,
+            commands::get_two_bulu_session_status,
+            commands::import_two_bulu_cookies,
             commands::toggle_spot_favorite,
             commands::toggle_spot_visited,
             commands::toggle_route_favorite,

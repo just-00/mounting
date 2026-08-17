@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api, providerLabel } from "../api";
+import { openRouteDetail } from "../routeDetail";
 import type { AppConfig, NormalizedRoute, PoiRecord, ProvinceRef } from "../types";
 import { AmapView } from "./AmapView";
 import { RouteCard } from "./RouteCard";
@@ -7,6 +9,7 @@ import { RouteDetailModal } from "./RouteDetailModal";
 
 interface Props {
   config: AppConfig;
+  active?: boolean;
 }
 
 function buildRouteKeywords(poi: PoiRecord): string[] {
@@ -27,7 +30,7 @@ function validPois(pois: PoiRecord[]) {
   return pois.filter((poi) => poi.latitude !== 0 || poi.longitude !== 0);
 }
 
-export function ExplorePage({ config }: Props) {
+export function ExplorePage({ config, active = true }: Props) {
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [provinceName, setProvinceName] = useState("");
   const [cityCode, setCityCode] = useState("");
@@ -40,6 +43,78 @@ export function ExplorePage({ config }: Props) {
   const [poiError, setPoiError] = useState<string | null>(null);
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [detailRoute, setDetailRoute] = useState<NormalizedRoute | null>(null);
+  const [activeRouteKeyword, setActiveRouteKeyword] = useState<string | null>(null);
+  const [fetchingPois, setFetchingPois] = useState(false);
+  const refreshTimerRef = useRef<number | null>(null);
+  const cityCodeRef = useRef(cityCode);
+
+  useEffect(() => {
+    cityCodeRef.current = cityCode;
+  }, [cityCode]);
+
+  const refreshPoisFromDb = useCallback(async () => {
+    if (!cityCodeRef.current) return;
+    const list = validPois(await api.getPoisByCity(cityCodeRef.current));
+    setPois(list);
+    if (list.length) {
+      setPoiError(null);
+    }
+  }, []);
+
+  const schedulePoiRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      refreshPoisFromDb().catch(console.error);
+    }, 3000);
+  }, [refreshPoisFromDb]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cityCode) return;
+
+    const unsubs: Array<() => void> = [];
+    listen<{ cityCode?: string }>("poi-city-progress", (event) => {
+      if (event.payload.cityCode === cityCode) {
+        schedulePoiRefresh();
+      }
+    }).then((u) => unsubs.push(u));
+    listen<{ cityCode?: string }>("poi-city-done", (event) => {
+      if (event.payload.cityCode !== cityCode) return;
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      setFetchingPois(false);
+      refreshPoisFromDb()
+        .then(async () => {
+          const list = validPois(await api.getPoisByCity(cityCode));
+          if (!list.length) {
+            setPoiError("未找到该城市的自然景点，请检查高德 Key 是否开通了「Web 服务」权限");
+          }
+        })
+        .catch(console.error);
+    }).then((u) => unsubs.push(u));
+    listen<{ cityCode?: string; error?: string }>("poi-city-error", (event) => {
+      if (event.payload.cityCode !== cityCode) return;
+      setFetchingPois(false);
+      setPoiError(event.payload.error || "拉取景点失败");
+      refreshPoisFromDb().catch(console.error);
+    }).then((u) => unsubs.push(u));
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [cityCode, refreshPoisFromDb, schedulePoiRefresh]);
 
   useEffect(() => {
     api.getRegions().then((data) => {
@@ -59,10 +134,8 @@ export function ExplorePage({ config }: Props) {
 
   const center = useMemo<[number, number]>(() => {
     if (selectedPoi) return [selectedPoi.longitude, selectedPoi.latitude];
-    const first = validPois(pois)[0];
-    if (first) return [first.longitude, first.latitude];
     return cityCenter;
-  }, [pois, selectedPoi, cityCenter]);
+  }, [selectedPoi, cityCenter]);
 
   useEffect(() => {
     if (!cityCode) return;
@@ -70,6 +143,7 @@ export function ExplorePage({ config }: Props) {
     let cancelled = false;
     (async () => {
       setLoadingPois(true);
+      setFetchingPois(false);
       setPoiError(null);
       setPois([]);
       setSelectedPoi(null);
@@ -83,16 +157,16 @@ export function ExplorePage({ config }: Props) {
       }
 
       try {
-        let list = validPois(await api.getPoisByCity(cityCode));
-        if (!list.length) {
-          await api.ensureCityPoi(cityCode);
-          list = validPois(await api.getPoisByCity(cityCode));
-        }
+        const list = validPois(await api.getPoisByCity(cityCode));
         if (!cancelled) {
           setPois(list);
-          if (!list.length) {
-            setPoiError("未找到该城市的自然景点，请检查高德 Key 是否开通了「Web 服务」权限");
+          if (list.length) {
+            setPoiError(null);
           }
+        }
+        const count = await api.ensureCityPoi(cityCode);
+        if (!cancelled && count === 0) {
+          setFetchingPois(true);
         }
       } catch (err) {
         if (!cancelled) {
@@ -109,25 +183,46 @@ export function ExplorePage({ config }: Props) {
     };
   }, [cityCode]);
 
-  const loadRoutes = async (poi: PoiRecord, forceRefresh = false) => {
+  const loadRoutes = async (
+    poi: PoiRecord,
+    forceRefresh = false,
+    keywordOverride?: string,
+  ) => {
     setLoadingRoutes(true);
     try {
-      const keywords = buildRouteKeywords(poi);
+      const keywords = keywordOverride ? [keywordOverride] : buildRouteKeywords(poi);
       let lastResult: Awaited<ReturnType<typeof api.searchRoutes>> = {
         routes: [],
         provider_errors: {},
+        pagination: {},
       };
+
+      if (keywordOverride) {
+        const result = await api.searchRoutes(keywordOverride, forceRefresh);
+        setRoutes(result.routes);
+        setErrors(result.provider_errors);
+        setActiveRouteKeyword(keywordOverride);
+        return;
+      }
+
       for (const keyword of keywords) {
         const result = await api.searchRoutes(keyword, forceRefresh);
         lastResult = result;
         if (result.routes.length) {
           setRoutes(result.routes);
           setErrors(result.provider_errors);
+          setActiveRouteKeyword(keyword);
           return;
         }
       }
+
       setRoutes([]);
       setErrors(lastResult.provider_errors);
+      setActiveRouteKeyword(null);
+    } catch (err) {
+      console.error(err);
+      setRoutes([]);
+      setErrors({ "2bulu": String(err) });
     } finally {
       setLoadingRoutes(false);
     }
@@ -151,26 +246,19 @@ export function ExplorePage({ config }: Props) {
 
   const retryPoiLoad = async () => {
     if (!cityCode) return;
-    setLoadingPois(true);
     setPoiError(null);
+    setFetchingPois(true);
     try {
       await api.ensureCityPoi(cityCode, true);
-      const list = validPois(await api.getPoisByCity(cityCode));
-      setPois(list);
-      if (!list.length) {
-        setPoiError("未找到该城市的自然景点，请检查高德 Key 是否开通了「Web 服务」权限");
-      }
     } catch (err) {
       setPoiError(String(err));
-      setPois([]);
-    } finally {
-      setLoadingPois(false);
+      setFetchingPois(false);
     }
   };
 
   return (
-    <div>
-      <div style={{ display: "flex", gap: 12, marginBottom: 16, alignItems: "center" }}>
+    <div className="explore-page">
+      <div className="explore-toolbar">
         <select
           value={provinceName}
           onChange={(e) => {
@@ -194,12 +282,21 @@ export function ExplorePage({ config }: Props) {
           ))}
         </select>
         {loadingPois && <span className="muted">景点加载中…</span>}
+        {!loadingPois && fetchingPois && (
+          <span className="muted">正在拉取景点 ({pois.length})…</span>
+        )}
       </div>
 
       {poiError && (
         <div
           className="card"
-          style={{ padding: 12, marginBottom: 16, color: "#b00020", fontSize: "0.95rem" }}
+          style={{
+            padding: 12,
+            marginBottom: 16,
+            color: "#b00020",
+            fontSize: "0.95rem",
+            flexShrink: 0,
+          }}
         >
           {poiError}
           <button className="btn" style={{ marginLeft: 12 }} onClick={retryPoiLoad}>
@@ -208,21 +305,25 @@ export function ExplorePage({ config }: Props) {
         </div>
       )}
 
-      <div className="grid-2">
-        <AmapView
-          amapKey={config.amap_key}
-          center={center}
-          pois={pois}
-          selectedPoiId={selectedPoi?.poi_id}
-          onSelectPoi={selectPoi}
-        />
-        <div className="card" style={{ padding: 16 }}>
-          <h3 style={{ marginTop: 0 }}>热门徒步路线</h3>
+      <div className="explore-grid">
+        {active ? (
+          <AmapView
+            amapKey={config.amap_key}
+            center={center}
+            zoom={11}
+            pois={pois}
+            selectedPoiId={selectedPoi?.poi_id}
+            onSelectPoi={selectPoi}
+          />
+        ) : (
+          <div className="map-container" aria-hidden />
+        )}
+        <div className="card explore-routes-panel">
           {selectedPoi ? (
             <>
-              <div style={{ marginBottom: 12 }}>
+              <div className="explore-poi-header">
                 <strong>{selectedPoi.name}</strong>
-                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <div className="explore-poi-actions">
                   <button
                     className={`btn ${selectedPoi.favorited ? "btn-primary" : ""}`}
                     onClick={async () => {
@@ -245,33 +346,39 @@ export function ExplorePage({ config }: Props) {
                 </div>
               </div>
               {Object.entries(errors).map(([k, v]) => (
-                <div key={k} className="muted" style={{ marginBottom: 8 }}>
+                <div key={k} className="muted" style={{ marginBottom: 8, flexShrink: 0 }}>
                   {providerLabel(k)}：{v}
                 </div>
               ))}
               {loadingRoutes ? (
                 <div className="muted">路线加载中…</div>
               ) : (
-                <div className="route-list">
+                <div className="explore-route-list">
                   {routes.map((route) => (
                     <RouteCard
                       key={route.id}
                       route={route}
                       onFavorite={async () => {
                         await api.toggleRouteFavorite(route);
-                        if (selectedPoi) await loadRoutes(selectedPoi);
+                        if (selectedPoi) {
+                          await loadRoutes(
+                            selectedPoi,
+                            false,
+                            activeRouteKeyword ?? undefined,
+                          );
+                        }
                       }}
                       onVisited={async () => {
                         await api.toggleRouteVisited(route);
-                        if (selectedPoi) await loadRoutes(selectedPoi);
+                        if (selectedPoi) {
+                          await loadRoutes(
+                            selectedPoi,
+                            false,
+                            activeRouteKeyword ?? undefined,
+                          );
+                        }
                       }}
-                      onOpenDetail={async () => {
-                        const detail = await api.getRouteDetail(
-                          route.provider,
-                          route.external_id,
-                        );
-                        setDetailRoute(detail);
-                      }}
+                      onOpenDetail={() => openRouteDetail(route, setDetailRoute)}
                     />
                   ))}
                   {!routes.length && !loadingRoutes && (
@@ -283,7 +390,7 @@ export function ExplorePage({ config }: Props) {
                       </p>
                       <p className="muted" style={{ fontSize: "0.9rem", marginTop: 8 }}>
                         {Object.keys(errors).length
-                          ? "这不代表该地点一定没有路线，可能是两步路/六只脚暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
+                          ? "这不代表该地点一定没有路线，可能是两步路暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
                           : "可尝试重新搜索，或到「路线」页用更宽泛的关键词搜索。"}
                       </p>
                       <button
@@ -302,6 +409,8 @@ export function ExplorePage({ config }: Props) {
             <div className="empty-state">
               {loadingPois
                 ? "正在加载景点…"
+                : fetchingPois
+                  ? `正在拉取景点，已加载 ${pois.length} 个…`
                 : pois.length
                   ? "点击地图上的景点查看路线"
                   : "当前城市暂无景点数据"}
@@ -310,7 +419,7 @@ export function ExplorePage({ config }: Props) {
         </div>
       </div>
 
-      {detailRoute && (
+      {active && detailRoute && (
         <RouteDetailModal route={detailRoute} onClose={() => setDetailRoute(null)} />
       )}
     </div>

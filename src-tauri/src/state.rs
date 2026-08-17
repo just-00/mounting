@@ -29,6 +29,7 @@ impl AppState {
                 if config.storage_root.is_none() {
                     config.storage_root = Some(root.to_string_lossy().to_string());
                 }
+                let _ = config::ensure_storage_layout(&root);
                 db = Database::open(&root).ok();
                 route_cache = Some(crate::cache::RouteCache::new(
                     root.join("cache").join("routes"),

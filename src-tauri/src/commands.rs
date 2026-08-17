@@ -3,9 +3,9 @@ use crate::daily::{compute_daily_spot, resolve_city_codes};
 use crate::media;
 use crate::models::{
     AppConfig, DailySpotResponse, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
-    RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord,
+    RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord, TwoBuluSessionStatus,
 };
-use crate::poi::{fetch_city_center, fetch_city_poi_network, maybe_start_prefetch, persist_city_poi, spawn_prefetch};
+use crate::poi::{fetch_city_center, maybe_start_prefetch, normalize_poi_cover, spawn_city_poi_fetch, spawn_prefetch};
 use crate::routes;
 use crate::state::AppState;
 use std::collections::HashMap;
@@ -74,6 +74,7 @@ pub fn get_regions(state: State<'_, AppState>) -> Result<RegionsData, String> {
 pub fn get_pois_by_city(state: State<'_, AppState>, city_code: String) -> Result<Vec<PoiRecord>, String> {
     state
         .with_db(|db| db.get_pois_by_city(&city_code))
+        .map(|pois| pois.into_iter().map(normalize_poi_cover).collect())
         .map_err(|e| e.to_string())
 }
 
@@ -87,27 +88,22 @@ pub async fn get_city_center(state: State<'_, AppState>, city_code: String) -> R
 }
 
 #[tauri::command]
-pub async fn ensure_city_poi(
+pub fn ensure_city_poi(
     state: State<'_, AppState>,
     city_code: String,
     rebuild: Option<bool>,
 ) -> Result<usize, String> {
-    let root = state.storage_root().map_err(|e| e.to_string())?;
-    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
     let rebuild = rebuild.unwrap_or(false);
-    let collected = fetch_city_poi_network(&state.regions, &amap_key, &city_code)
-        .await
-        .map_err(|e| e.to_string())?;
-    let count = state
-        .with_db(|db| persist_city_poi(db, &city_code, rebuild, &collected, &root))
-        .map_err(|e| e.to_string())?;
-    let recommendation = state
-        .with_config(|c| c.recommendation.clone())
-        .map_err(|e| e.to_string())?;
-    let _ = state.with_db(|db| {
-        crate::daily::try_lock_after_poi_fetch(db, &state.regions, &recommendation)
-    });
-    Ok(count)
+    if !rebuild {
+        let existing = state
+            .with_db(|db| db.get_pois_by_city(&city_code))
+            .map_err(|e| e.to_string())?;
+        if !existing.is_empty() {
+            return Ok(existing.len());
+        }
+    }
+    spawn_city_poi_fetch(state.app.clone(), city_code, rebuild);
+    Ok(0)
 }
 
 #[tauri::command]
@@ -140,8 +136,10 @@ pub async fn search_routes(
     state: State<'_, AppState>,
     keyword: String,
     force_refresh: Option<bool>,
+    page: Option<u32>,
 ) -> Result<RouteSearchResponse, String> {
     let force_refresh = force_refresh.unwrap_or(false);
+    let page = page.unwrap_or(1).max(1);
     let providers: HashMap<String, bool> = state
         .with_config(|c| {
             c.route_providers
@@ -157,7 +155,15 @@ pub async fn search_routes(
             .ok_or_else(|| "cache not initialized".to_string())?
             .clone()
     };
-    let mut response = routes::search_all(&cache, &keyword, &providers, force_refresh)
+    let storage_root = state.storage_root().map_err(|e| e.to_string())?;
+    let mut response = routes::search_all(
+        &cache,
+        &keyword,
+        &providers,
+        force_refresh,
+        &storage_root,
+        page,
+    )
         .await
         .map_err(|e| e.to_string())?;
     state
@@ -194,6 +200,20 @@ pub async fn get_route_detail(
         })
         .map_err(|e| e.to_string())?;
     Ok(route)
+}
+
+#[tauri::command]
+pub fn get_two_bulu_session_status(state: State<'_, AppState>) -> Result<TwoBuluSessionStatus, String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    crate::routes::two_bulu::session_status(&root).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_two_bulu_cookies(state: State<'_, AppState>, cookie_header: String) -> Result<TwoBuluSessionStatus, String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    crate::routes::two_bulu::import_cookies_from_header(&root, cookie_header.trim())
+        .map_err(|e| e.to_string())?;
+    crate::routes::two_bulu::session_status(&root).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -342,11 +362,11 @@ pub fn clear_route_cache(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn rebuild_city_poi_cache(
+pub fn rebuild_city_poi_cache(
     state: State<'_, AppState>,
     city_code: String,
 ) -> Result<usize, String> {
-    ensure_city_poi(state, city_code, Some(true)).await
+    ensure_city_poi(state, city_code, Some(true))
 }
 
 #[tauri::command]

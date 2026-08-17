@@ -97,6 +97,23 @@ pub struct NormalizedRoute {
 pub struct RouteSearchResponse {
     pub routes: Vec<NormalizedRoute>,
     pub provider_errors: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub pagination: std::collections::HashMap<String, RoutePagination>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutePagination {
+    pub page: u32,
+    pub total_pages: u32,
+    pub has_next: bool,
+    pub has_prev: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoBuluSessionStatus {
+    pub configured: bool,
+    pub updated_at: Option<String>,
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

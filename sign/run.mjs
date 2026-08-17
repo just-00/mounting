@@ -1,13 +1,47 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { webcrypto } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const COOKIE_FILE = path.join(__dirname, ".cookies.json");
+const LEGACY_COOKIE_FILE = path.join(__dirname, ".cookies.json");
 const SEARCH_PAGE_URL = "https://www.2bulu.com/track/search.htm";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+
+let cookieDir = __dirname;
+let jsonMode = false;
+
+function getCookieFile() {
+  return path.join(cookieDir, "cookies.json");
+}
+
+export function setCookieDir(dir) {
+  cookieDir = dir;
+  fs.mkdirSync(cookieDir, { recursive: true });
+}
+
+function log(...args) {
+  if (jsonMode) {
+    console.error(...args);
+  } else {
+    console.log(...args);
+  }
+}
+
+function emitJson(payload) {
+  console.log(JSON.stringify(payload));
+}
+
+function isBlockedBody(body) {
+  return (
+    body.includes("safeline") ||
+    body.includes("SafeLine") ||
+    body.includes("slg-bg") ||
+    body.includes("SafeLineChallenge")
+  );
+}
 
 function installBrowserMocks(hostname = "localhost") {
   class Window {}
@@ -29,15 +63,20 @@ export function cookiesToHeader(cookies) {
 }
 
 export function saveCookies(cookies) {
-  fs.writeFileSync(COOKIE_FILE, JSON.stringify(cookies, null, 2), "utf8");
-  console.log("cookies saved:", COOKIE_FILE);
+  const file = getCookieFile();
+  fs.writeFileSync(file, JSON.stringify(cookies, null, 2), "utf8");
+  log("cookies saved:", file);
 }
 
 export function loadCookies() {
-  if (!fs.existsSync(COOKIE_FILE)) {
-    return null;
+  const file = getCookieFile();
+  if (fs.existsSync(file)) {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
   }
-  return JSON.parse(fs.readFileSync(COOKIE_FILE, "utf8"));
+  if (cookieDir === __dirname && fs.existsSync(LEGACY_COOKIE_FILE)) {
+    return JSON.parse(fs.readFileSync(LEGACY_COOKIE_FILE, "utf8"));
+  }
+  return null;
 }
 
 export function parseCookieHeader(header, domain = "www.2bulu.com") {
@@ -94,9 +133,9 @@ async function createStealthContext(options = {}) {
 
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
   const context = await chromium.launchPersistentContext(PROFILE_DIR, launchOptions);
-  console.log("using patchright + persistent profile:", PROFILE_DIR);
+  log("using patchright + persistent profile:", PROFILE_DIR);
   if (channel !== "chromium") {
-    console.log("using browser channel:", channel);
+    log("using browser channel:", channel);
   }
 
   await context.addInitScript(() => {
@@ -183,14 +222,14 @@ export async function fetchCookiesFromBrowser(options = {}) {
   } = options;
 
   if (headless) {
-    console.warn("HEADLESS=1: safeline challenge often fails headless; unset HEADLESS for visible browser");
+    log("HEADLESS=1: safeline challenge often fails headless; unset HEADLESS for visible browser");
   }
 
   const { context } = await createStealthContext({ headless });
   const page = context.pages()[0] ?? (await context.newPage());
 
-  console.log("opening browser:", url);
-  console.log(headless ? "headless mode" : "visible browser window (wait for challenge if shown)");
+  log("opening browser:", url);
+  log(headless ? "headless mode" : "visible browser window (wait for challenge if shown)");
 
   try {
     await page.goto(url, {
@@ -199,24 +238,29 @@ export async function fetchCookiesFromBrowser(options = {}) {
     });
 
     const cookies = await waitForReadySession(context, page, timeoutMs);
-    console.log("got ready session with sl_jwt cookies");
+    log("got ready session with sl_jwt cookies");
     return cookies;
   } finally {
     await context.close();
   }
 }
 
-export async function ensureCookies({ refresh = false } = {}) {
+export async function ensureCookies({ refresh = false, fetchIfMissing = true } = {}) {
   if (!refresh) {
     const cached = loadCookies();
     if (cached?.length) {
-      const jwtSession = cached.find((item) => item.name === "sl_jwt_session");
-      const jwtSign = cached.find((item) => item.name === "sl_jwt_sign");
-      if (jwtSession?.value && jwtSign?.value) {
-        console.log("using cached cookies:", COOKIE_FILE);
+      const { ready } = pickJwtCookies(cached);
+      if (ready) {
+        log("using cached cookies:", getCookieFile());
         return cached;
       }
     }
+  }
+
+  if (!fetchIfMissing && !refresh) {
+    throw new Error(
+      "两步路会话未配置，请先导入 Cookie（需包含 sl_jwt_session 和 sl_jwt_sign）"
+    );
   }
 
   return fetchCookiesFromBrowser();
@@ -287,7 +331,7 @@ async function waitForReadySession(context, page, timeoutMs = 180_000) {
     const { ready: hasJwt } = pickJwtCookies(cookies);
 
     if (state.searchReady && hasJwt) {
-      console.log("session ready: search page loaded and jwt cookies present");
+      log("session ready: search page loaded and jwt cookies present");
       saveCookies(cookies);
       return cookies;
     }
@@ -295,7 +339,7 @@ async function waitForReadySession(context, page, timeoutMs = 180_000) {
     if (hasJwt && !state.searchReady && (state.clientError || state.safelineBlock)) {
       staleJwtTicks += 1;
       if (staleJwtTicks >= 3) {
-        console.log("stale jwt cookies with challenge page, reloading...");
+        log("stale jwt cookies with challenge page, reloading...");
         await page.goto(SEARCH_PAGE_URL, {
           waitUntil: "domcontentloaded",
           timeout: 60_000,
@@ -318,7 +362,7 @@ async function waitForReadySession(context, page, timeoutMs = 180_000) {
     }
 
     if (message !== lastLog) {
-      console.log(message);
+      log(message);
       lastLog = message;
     }
 
@@ -336,7 +380,7 @@ export async function searchTrackViaBrowser(params, result, existingContext = nu
     "x-web-signature": result.signature,
     "x-web-timestamp": result.timestamp,
   };
-  console.log("sign headers:", signHeaders);
+  log("sign headers:", signHeaders);
 
   const ownsContext = !existingContext;
   const headless = process.env.HEADLESS === "1";
@@ -345,7 +389,7 @@ export async function searchTrackViaBrowser(params, result, existingContext = nu
   try {
     const page = context.pages()[0] ?? (await context.newPage());
 
-    console.log("warming up session:", SEARCH_PAGE_URL);
+    log("warming up session:", SEARCH_PAGE_URL);
     await page.goto(SEARCH_PAGE_URL, {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
@@ -382,11 +426,11 @@ export async function searchTrackViaBrowser(params, result, existingContext = nu
     if (response.status === 200) {
       saveCookies(cookies);
     } else {
-      console.log("search failed, cookies not overwritten");
+      log("search failed, cookies not overwritten");
     }
 
-    console.log("status:", response.status, response.statusText);
-    console.log(
+    log("status:", response.status, response.statusText);
+    log(
       "body:",
       response.body.slice(0, 500) + (response.body.length > 500 ? "..." : "")
     );
@@ -406,7 +450,7 @@ export async function searchTrack(params, result, cookies) {
   };
 
   const cookieHeader = cookiesToHeader(cookies);
-  console.log("sign headers:", signHeaders);
+  log("sign headers:", signHeaders);
 
   const res = await fetch("https://www.2bulu.com/track/track_search_result.htm", {
     method: "POST",
@@ -441,18 +485,70 @@ export async function searchTrack(params, result, cookies) {
   const nextCookies = mergeResponseCookies(cookies, res);
   if (setCookies.length) {
     saveCookies(nextCookies);
-    console.log(
+    log(
       "cookies refreshed from Set-Cookie:",
       setCookies.map((line) => line.split(";")[0]).join(", ")
     );
   }
 
-  console.log("status:", res.status, res.statusText);
-  console.log("body:", text.slice(0, 500) + (text.length > 500 ? "..." : ""));
+  log("status:", res.status, res.statusText);
+  if (!jsonMode) {
+    log("body:", text.slice(0, 500) + (text.length > 500 ? "..." : ""));
+  }
   return { status: res.status, body: text, cookies: nextCookies };
 }
 
-async function runSignTest(keyword = "西湖", hostname = "localhost") {
+function searchSessionPath(keyword) {
+  const hash = crypto.createHash("sha256").update(keyword).digest("hex").slice(0, 16);
+  return path.join(cookieDir, "search-sessions", `${hash}.json`);
+}
+
+function loadSearchSession(keyword) {
+  const file = searchSessionPath(keyword);
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  try {
+    const session = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (session?.keyword !== keyword || !session?.firstFindPageTime) {
+      return null;
+    }
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function saveSearchSession(keyword, firstFindPageTime) {
+  const file = searchSessionPath(keyword);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify(
+      {
+        keyword,
+        firstFindPageTime: String(firstFindPageTime),
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+}
+
+function clearSearchSession(keyword) {
+  const file = searchSessionPath(keyword);
+  if (fs.existsSync(file)) {
+    fs.unlinkSync(file);
+  }
+}
+
+function isLoginRequiredBody(body) {
+  return body.includes("请先登录");
+}
+
+async function runSignTest(keyword = "西湖", page = 1, firstFindPageTime = "", hostname = "localhost") {
   installBrowserMocks(hostname);
 
   const { initSync, sign_v1 } = await import("./sign.js");
@@ -461,82 +557,273 @@ async function runSignTest(keyword = "西湖", hostname = "localhost") {
 
   const params = JSON.stringify({
     key: keyword,
-    pageNumber: "1",
+    pageNumber: String(page),
     sortType: "0",
     minMileage: "",
     maxMileage: "",
     trackType: "",
-    firstFindPageTime: "",
+    firstFindPageTime: page === 1 ? "" : String(firstFindPageTime),
     areaId: "",
     parentId: "",
   });
 
-  const result = sign_v1(params);
-  console.log("input:", params);
-  console.log("sign_v1 result:", result);
+  let result = sign_v1(params);
+  if (typeof result === "string") {
+    result = JSON.parse(result);
+  }
+  log("input:", params);
+  log("sign_v1 result:", result);
   return { params, result };
 }
 
-async function runSearchFlow(keyword = "西湖", refreshCookies = false) {
-  const { params, result } = await runSignTest(keyword, "localhost");
-  if (refreshCookies) {
-    console.log("search will refresh cookies in browser session");
+function parsePagination(html, fallbackPage = 1) {
+  if (isLoginRequiredBody(html)) {
+    return {
+      page: fallbackPage,
+      total_pages: fallbackPage,
+      has_next: false,
+      has_prev: fallbackPage > 1,
+    };
   }
-  return searchTrackViaBrowser(params, result);
+
+  const currentMatch = html.match(/<span class="current">(\d+)<\/span>/);
+  const page = currentMatch ? Number(currentMatch[1]) : fallbackPage;
+  const totalPageMatch = html.match(/name="totalPage"\s+value="(\d+)"/);
+  const totalFromHidden = totalPageMatch ? Number(totalPageMatch[1]) : 0;
+  const pageNumbers = [...html.matchAll(/searchTrackList\((\d+)\)/g)]
+    .map((match) => Number(match[1]))
+    .filter((num) => Number.isFinite(num) && num > 0);
+  const totalPages = totalFromHidden || (pageNumbers.length ? Math.max(...pageNumbers, page) : page);
+  const hasNext = /<a[^>]+onclick="searchTrackList\(\d+\);"\s*>\s*下一页\s*<\/a>/.test(html);
+  const hasPrev = /<a[^>]+onclick="searchTrackList\(\d+\);"\s*>\s*上一页\s*<\/a>/.test(html);
+  return { page, total_pages: totalPages, has_next: hasNext, has_prev: hasPrev };
+}
+
+function isSessionExpired(status, body) {
+  return status === 403 || isBlockedBody(body);
+}
+
+export async function runSearchFlow(keyword = "西湖", options = {}) {
+  const refreshCookies = options.refreshCookies ?? false;
+  const autoRefreshCookies = options.autoRefreshCookies ?? true;
+  const page = options.page ?? 1;
+  const resetSession = options.resetSession ?? false;
+
+  if (resetSession || page === 1) {
+    clearSearchSession(keyword);
+  }
+
+  let session = page > 1 ? loadSearchSession(keyword) : null;
+  if (page > 1 && !session) {
+    log("search session missing for page > 1, warming up page 1...");
+    await runSearchFlow(keyword, {
+      ...options,
+      page: 1,
+      resetSession: true,
+    });
+    session = loadSearchSession(keyword);
+    if (!session) {
+      throw new Error("两步路分页会话建立失败，请从第一页重新搜索");
+    }
+  }
+
+  const firstFindPageTime =
+    page === 1 ? String(Date.now()) : session?.firstFindPageTime ?? "";
+
+  async function searchOnce(cookies) {
+    const { params, result } = await runSignTest(
+      keyword,
+      page,
+      page === 1 ? "" : firstFindPageTime,
+    );
+    return searchTrack(params, result, cookies);
+  }
+
+  async function loadCookies() {
+    return ensureCookies({
+      refresh: refreshCookies,
+      fetchIfMissing: refreshCookies || autoRefreshCookies,
+    });
+  }
+
+  let cookiesRefreshed = refreshCookies;
+  let cookies;
+  try {
+    cookies = await loadCookies();
+  } catch (err) {
+    if (!autoRefreshCookies) throw err;
+    log("cookie unavailable, opening browser:", err.message);
+    cookies = await fetchCookiesFromBrowser();
+    cookiesRefreshed = true;
+  }
+  let response = await searchOnce(cookies);
+
+  if (isSessionExpired(response.status, response.body)) {
+    if (!autoRefreshCookies && !refreshCookies) {
+      throw new Error("两步路会话已过期，请重新导入 Cookie");
+    }
+    log("session expired, refreshing cookies via browser...");
+    cookies = await fetchCookiesFromBrowser();
+    cookiesRefreshed = true;
+    response = await searchOnce(cookies);
+    if (isSessionExpired(response.status, response.body)) {
+      throw new Error("两步路会话刷新后仍失败，请在弹出的浏览器窗口完成验证后重试");
+    }
+  }
+
+  if (response.status !== 200) {
+    throw new Error(`两步路搜索失败: HTTP ${response.status}`);
+  }
+
+  if (isLoginRequiredBody(response.body)) {
+    if (page > 1) {
+      clearSearchSession(keyword);
+    }
+    throw new Error("两步路分页会话无效，请从第一页重新搜索");
+  }
+
+  if (page === 1) {
+    saveSearchSession(keyword, firstFindPageTime);
+  }
+
+  const pagination = parsePagination(response.body, page);
+
+  if (options.json) {
+    emitJson({
+      ok: true,
+      status: response.status,
+      body: response.body,
+      pagination,
+      cookies_refreshed: cookiesRefreshed,
+    });
+  }
+
+  return { ...response, pagination };
+}
+
+function parseArgv(argv) {
+  const positional = [];
+  let refreshCookies = false;
+  let useJson = false;
+  let cookiesDir = null;
+  let page = 1;
+  let autoRefreshCookies = true;
+  let resetSession = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--json") {
+      useJson = true;
+    } else if (arg === "--refresh-cookies") {
+      refreshCookies = true;
+    } else if (arg === "--reset-session") {
+      resetSession = true;
+    } else if (arg === "--no-auto-refresh") {
+      autoRefreshCookies = false;
+    } else if (arg === "--auto-refresh-cookies") {
+      autoRefreshCookies = true;
+    } else if (arg === "--cookies-dir") {
+      cookiesDir = argv[i + 1];
+      if (!cookiesDir) {
+        throw new Error("--cookies-dir requires a path");
+      }
+      i += 1;
+    } else if (arg === "--page") {
+      page = Number(argv[i + 1]);
+      if (!Number.isFinite(page) || page < 1) {
+        throw new Error("--page requires a positive number");
+      }
+      i += 1;
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (cookiesDir) {
+    setCookieDir(path.resolve(cookiesDir));
+  }
+
+  return { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession };
+}
+
+function formatCookieSummary(cookies) {
+  return cookies
+    .filter((item) => item.name.startsWith("sl_") || item.name === "SESSION")
+    .map((item) => `${item.name}=${item.value}`)
+    .join("\n");
 }
 
 async function main() {
-  const command = process.argv[2];
+  const { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession } = parseArgv(
+    process.argv.slice(2),
+  );
+  jsonMode = useJson;
+  const command = positional[0];
 
   if (command === "cookies") {
     const cookies = await fetchCookiesFromBrowser();
-    console.log(
-      cookies
-        .filter((item) => item.name.startsWith("sl_") || item.name === "SESSION")
-        .map((item) => `${item.name}=${item.value}`)
-        .join("\n")
-    );
+    if (useJson) {
+      emitJson({ ok: true, cookies });
+      return;
+    }
+    console.log(formatCookieSummary(cookies));
     return;
   }
 
   if (command === "cookies-import") {
-    const header = process.argv[3];
+    const header = positional[1];
     if (!header) {
-      console.error('usage: node sign/run.mjs cookies-import "<cookie header>"');
-      process.exit(1);
+      throw new Error('usage: node sign/run.mjs cookies-import [--cookies-dir DIR] "<cookie header>"');
     }
     const cookies = importCookiesFromHeader(header);
-    console.log(
-      cookies
-        .filter((item) => item.name.startsWith("sl_") || item.name === "SESSION")
-        .map((item) => `${item.name}=${item.value}`)
-        .join("\n")
-    );
+    if (useJson) {
+      emitJson({ ok: true, cookies });
+      return;
+    }
+    console.log(formatCookieSummary(cookies));
     return;
   }
 
   if (command === "cookies-cdp") {
     const cookies = await fetchCookiesViaCdp();
-    console.log(
-      cookies
-        .filter((item) => item.name.startsWith("sl_") || item.name === "SESSION")
-        .map((item) => `${item.name}=${item.value}`)
-        .join("\n")
-    );
+    if (useJson) {
+      emitJson({ ok: true, cookies });
+      return;
+    }
+    console.log(formatCookieSummary(cookies));
     return;
   }
 
   if (command === "search") {
-    const keyword = process.argv[3] ?? "西湖";
-    const refreshCookies = process.argv.includes("--refresh-cookies");
-    await runSearchFlow(keyword, refreshCookies);
+    const keyword = positional[1] ?? "西湖";
+    await runSearchFlow(keyword, {
+      refreshCookies,
+      json: useJson,
+      page,
+      autoRefreshCookies,
+      resetSession,
+    });
     return;
   }
 
-  await runSignTest(process.argv[2] ?? "西湖");
+  if (command === "search-browser") {
+    const keyword = positional[1] ?? "西湖";
+    const { params, result } = await runSignTest(keyword, 1, "");
+    await searchTrackViaBrowser(params, result);
+    return;
+  }
+
+  await runSignTest(positional[0] ?? "西湖", 1, "");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isCli = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isCli) {
+  main().catch((err) => {
+    if (jsonMode) {
+      emitJson({ ok: false, error: err?.message || String(err) });
+    } else {
+      console.error(err);
+    }
+    process.exit(1);
+  });
+}

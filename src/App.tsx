@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "./api";
 import type { AppConfig, MainView } from "./types";
 import { DailySpotPage } from "./components/DailySpotPage";
@@ -10,10 +10,41 @@ import { RoutesPage } from "./components/RoutesPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { TabBar } from "./components/TabBar";
 
+function TabPanel({
+  active,
+  mounted,
+  fill,
+  children,
+}: {
+  active: boolean;
+  mounted: boolean;
+  fill?: boolean;
+  children: ReactNode;
+}) {
+  if (!mounted) return null;
+  return (
+    <div
+      className={fill ? "tab-panel-fill" : undefined}
+      style={{
+        display: active ? (fill ? "flex" : "block") : "none",
+        flexDirection: fill ? "column" : undefined,
+      }}
+      aria-hidden={!active}
+    >
+      {children}
+    </div>
+  );
+}
+
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [view, setView] = useState<MainView>("home");
+  const [mountedViews, setMountedViews] = useState<Set<MainView>>(() => new Set(["home"]));
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setMountedViews((prev) => (prev.has(view) ? prev : new Set([...prev, view])));
+  }, [view]);
 
   useEffect(() => {
     (async () => {
@@ -48,13 +79,23 @@ export default function App() {
         <div className="brand">{config.app_name || "mounting"}</div>
         <TabBar config={config} current={view} onChange={setView} />
       </header>
-      <main className="content">
-        {view === "home" && <DailySpotPage />}
-        {view === "explore" && <ExplorePage config={config} />}
-        {view === "routes" && <RoutesPage />}
-        {view === "history" && <HistoryPage />}
-        {view === "favorites" && <FavoritesPage />}
-        {view === "settings" && (
+      <main className={`content${view === "explore" ? " content-fit" : ""}`}>
+        <TabPanel active={view === "home"} mounted={mountedViews.has("home")}>
+          <DailySpotPage />
+        </TabPanel>
+        <TabPanel active={view === "explore"} mounted={mountedViews.has("explore")} fill>
+          <ExplorePage config={config} active={view === "explore"} />
+        </TabPanel>
+        <TabPanel active={view === "routes"} mounted={mountedViews.has("routes")}>
+          <RoutesPage />
+        </TabPanel>
+        <TabPanel active={view === "history"} mounted={mountedViews.has("history")}>
+          <HistoryPage />
+        </TabPanel>
+        <TabPanel active={view === "favorites"} mounted={mountedViews.has("favorites")}>
+          <FavoritesPage />
+        </TabPanel>
+        <TabPanel active={view === "settings"} mounted={mountedViews.has("settings")}>
           <SettingsPage
             config={config}
             onSaved={(next) => {
@@ -62,7 +103,7 @@ export default function App() {
               document.title = next.app_name || "mounting";
             }}
           />
-        )}
+        </TabPanel>
       </main>
     </div>
   );

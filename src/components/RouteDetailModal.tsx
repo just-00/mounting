@@ -1,6 +1,7 @@
+import { createPortal } from "react-dom";
 import { providerLabel } from "../api";
+import { openExternalUrl } from "../openExternal";
 import type { NormalizedRoute } from "../types";
-
 interface Props {
   route: NormalizedRoute;
   onClose: () => void;
@@ -9,7 +10,7 @@ interface Props {
 export function RouteDetailModal({ route, onClose }: Props) {
   const preview = route.track_preview_url || route.cover_url;
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal card" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
@@ -37,11 +38,15 @@ export function RouteDetailModal({ route, onClose }: Props) {
           <div className="empty-state">暂无轨迹预览图</div>
         )}
         <div style={{ marginTop: 16 }}>
-          <a href={route.source_url} target="_blank" rel="noreferrer">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => openExternalUrl(route.source_url).catch(console.error)}
+          >
             查看原站页面
-          </a>
-        </div>
-      </div>
-    </div>
+          </button>
+        </div>      </div>
+    </div>,
+    document.body,
   );
 }

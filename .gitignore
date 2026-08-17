@@ -23,5 +23,6 @@ Thumbs.db
 
 # Sign automation local state
 sign/.cookies.json
+sign/cookies.json
 sign/.chrome-profile/
 sign/.chrome-profile-test/

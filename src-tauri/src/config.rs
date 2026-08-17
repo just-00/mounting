@@ -41,7 +41,6 @@ pub fn default_tabs() -> Vec<TabConfig> {
 fn default_route_providers() -> std::collections::HashMap<String, RouteProviderConfig> {
     let mut map = std::collections::HashMap::new();
     map.insert("2bulu".into(), RouteProviderConfig { enabled: true });
-    map.insert("sixfoot".into(), RouteProviderConfig { enabled: true });
     map
 }
 
@@ -90,7 +89,13 @@ pub fn ensure_storage_layout(root: &Path) -> Result<()> {
     fs::create_dir_all(root.join("media").join("routes"))?;
     fs::create_dir_all(root.join("cache").join("poi"))?;
     fs::create_dir_all(root.join("cache").join("routes"))?;
+    fs::create_dir_all(root.join("cache").join("2bulu"))?;
+    seed_two_bulu_cookies(root)?;
     Ok(())
+}
+
+fn seed_two_bulu_cookies(root: &Path) -> Result<()> {
+    crate::routes::two_bulu::try_seed_cookies(root)
 }
 
 pub fn db_path(root: &Path) -> PathBuf {

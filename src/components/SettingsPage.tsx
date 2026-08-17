@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { AppConfig, ProvinceRef } from "../types";
+import type { AppConfig, ProvinceRef, TwoBuluSessionStatus } from "../types";
 
 interface Props {
   config: AppConfig;
@@ -11,12 +11,18 @@ export function SettingsPage({ config, onSaved }: Props) {
   const [draft, setDraft] = useState(config);
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [message, setMessage] = useState("");
+  const [twoBuluStatus, setTwoBuluStatus] = useState<TwoBuluSessionStatus | null>(null);
+  const [cookieHeader, setCookieHeader] = useState("");
 
   useEffect(() => setDraft(config), [config]);
 
   useEffect(() => {
     api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
   }, []);
+
+  useEffect(() => {
+    api.getTwoBuluSessionStatus().then(setTwoBuluStatus).catch(console.error);
+  }, [config.storage_root]);
 
   const toggleProvince = (name: string) => {
     setDraft((prev) => {
@@ -104,7 +110,9 @@ export function SettingsPage({ config, onSaved }: Props) {
 
       <div className="field">
         <label>路线数据源</label>
-        {Object.entries(draft.route_providers).map(([id, provider]) => (
+        {Object.entries(draft.route_providers)
+          .filter(([id]) => id !== "sixfoot")
+          .map(([id, provider]) => (
           <label key={id} style={{ display: "block", marginBottom: 8 }}>
             <input
               type="checkbox"
@@ -120,9 +128,46 @@ export function SettingsPage({ config, onSaved }: Props) {
               }
               style={{ marginRight: 8 }}
             />
-            {id === "2bulu" ? "两步路" : id === "sixfoot" ? "六只脚" : id}
+            {id === "2bulu" ? "两步路" : id}
           </label>
         ))}
+      </div>
+
+      <div className="field">
+        <label>两步路 Cookie</label>
+        <p className="muted">
+          {twoBuluStatus
+            ? `${twoBuluStatus.configured ? "已配置" : "未配置"}${twoBuluStatus.updated_at ? ` · 更新于 ${twoBuluStatus.updated_at}` : ""} · ${twoBuluStatus.hint}`
+            : "加载中…"}
+        </p>
+        <textarea
+          value={cookieHeader}
+          onChange={(e) => setCookieHeader(e.target.value)}
+          placeholder="从浏览器 DevTools → Network → 请求头 Cookie 粘贴整段，需包含 sl_jwt_session 和 sl_jwt_sign"
+          rows={4}
+          style={{ width: "100%", resize: "vertical" }}
+        />
+        <div style={{ marginTop: 8 }}>
+          <button
+            className="btn"
+            onClick={async () => {
+              if (!cookieHeader.trim()) {
+                setMessage("请先粘贴 Cookie");
+                return;
+              }
+              try {
+                const status = await api.importTwoBuluCookies(cookieHeader.trim());
+                setTwoBuluStatus(status);
+                setCookieHeader("");
+                setMessage("两步路 Cookie 已导入");
+              } catch (err) {
+                setMessage(String(err));
+              }
+            }}
+          >
+            导入两步路 Cookie
+          </button>
+        </div>
       </div>
 
       <div className="step-actions">
