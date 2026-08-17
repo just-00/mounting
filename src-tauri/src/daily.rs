@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::{DailySpotResponse, RecommendationConfig};
-use crate::poi::normalize_poi_cover;
+use crate::poi::{filter_primary_pois, normalize_poi_cover};
 use crate::regions::Regions;
 use anyhow::Result;
 use chrono::Local;
@@ -44,7 +44,7 @@ pub fn compute_daily_spot(
         });
     }
 
-    let candidates = db.get_pois_by_city_codes(&city_codes)?;
+    let candidates = filter_primary_pois(db.get_pois_by_city_codes(&city_codes)?);
     if candidates.is_empty() {
         return Ok(DailySpotResponse {
             status: "loading".into(),

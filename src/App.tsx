@@ -79,21 +79,21 @@ export default function App() {
         <div className="brand">{config.app_name || "mounting"}</div>
         <TabBar config={config} current={view} onChange={setView} />
       </header>
-      <main className={`content${view === "explore" ? " content-fit" : ""}`}>
+      <main className={`content${view === "explore" || view === "routes" ? " content-fit" : ""}`}>
         <TabPanel active={view === "home"} mounted={mountedViews.has("home")}>
           <DailySpotPage />
         </TabPanel>
         <TabPanel active={view === "explore"} mounted={mountedViews.has("explore")} fill>
           <ExplorePage config={config} active={view === "explore"} />
         </TabPanel>
-        <TabPanel active={view === "routes"} mounted={mountedViews.has("routes")}>
+        <TabPanel active={view === "routes"} mounted={mountedViews.has("routes")} fill>
           <RoutesPage />
         </TabPanel>
         <TabPanel active={view === "history"} mounted={mountedViews.has("history")}>
-          <HistoryPage />
+          <HistoryPage active={view === "history"} />
         </TabPanel>
         <TabPanel active={view === "favorites"} mounted={mountedViews.has("favorites")}>
-          <FavoritesPage />
+          <FavoritesPage active={view === "favorites"} />
         </TabPanel>
         <TabPanel active={view === "settings"} mounted={mountedViews.has("settings")}>
           <SettingsPage

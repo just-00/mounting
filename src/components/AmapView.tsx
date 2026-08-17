@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { classifyPoi, getSpotKindOption } from "../poiKind";
 import type { PoiRecord } from "../types";
 
 declare global {
@@ -15,38 +16,31 @@ interface Props {
   pois: PoiRecord[];
   selectedPoiId?: string | null;
   onSelectPoi: (poi: PoiRecord) => void;
+  onClearPoi?: () => void;
 }
 
 function validPois(pois: PoiRecord[]) {
   return pois.filter((poi) => poi.latitude !== 0 || poi.longitude !== 0);
 }
 
-function distanceKm(lng1: number, lat1: number, lng2: number, lat2: number) {
-  const toRad = (value: number) => (value * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+function poisForMap(
+  pois: PoiRecord[],
+  selectedPoiId?: string | null,
+) {
+  const mapped = validPois(pois);
+  if (selectedPoiId && !mapped.some((poi) => poi.poi_id === selectedPoiId)) {
+    const selected = validPois(pois).find((poi) => poi.poi_id === selectedPoiId);
+    if (selected) return [selected, ...mapped];
+  }
+  return mapped;
 }
 
-function poisForMap(pois: PoiRecord[], center: [number, number]) {
-  const valid = validPois(pois);
-  if (!valid.length) return valid;
-
-  const nearby = valid.filter(
-    (poi) => distanceKm(center[0], center[1], poi.longitude, poi.latitude) <= 120,
-  );
-  if (nearby.length) return nearby;
-
-  return [...valid]
-    .sort(
-      (a, b) =>
-        distanceKm(center[0], center[1], a.longitude, a.latitude) -
-        distanceKm(center[0], center[1], b.longitude, b.latitude),
-    )
-    .slice(0, 80);
+function escapeHtml(text: string) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function safeMapCall(fn: () => void) {
@@ -64,43 +58,73 @@ export function AmapView({
   pois,
   selectedPoiId,
   onSelectPoi,
+  onClearPoi,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
   const onSelectPoiRef = useRef(onSelectPoi);
+  const onClearPoiRef = useRef(onClearPoi);
+  const markerClickRef = useRef(false);
+  const lastViewRef = useRef<{
+    center: [number, number];
+    zoom: number;
+    selectedPoiId?: string | null;
+  }>({ center, zoom, selectedPoiId: undefined });
   const [mapReady, setMapReady] = useState(false);
 
   useEffect(() => {
     onSelectPoiRef.current = onSelectPoi;
   }, [onSelectPoi]);
 
+  useEffect(() => {
+    onClearPoiRef.current = onClearPoi;
+  }, [onClearPoi]);
+
   const syncMap = useCallback(() => {
     const map = mapRef.current;
     if (!mapReady || !map || !window.AMap) return;
 
-    const visiblePois = poisForMap(pois, center);
+    const visiblePois = poisForMap(pois, selectedPoiId);
     safeMapCall(() => {
       markersRef.current.forEach((marker) => marker.setMap(null));
       markersRef.current = visiblePois.map((poi) => {
+        const selected = poi.poi_id === selectedPoiId;
+        const kind = getSpotKindOption(classifyPoi(poi));
         const marker = new window.AMap.Marker({
           position: [poi.longitude, poi.latitude],
           title: poi.name,
-          zIndex: poi.poi_id === selectedPoiId ? 120 : 100,
+          offset: new window.AMap.Pixel(-10, -10),
+          zIndex: selected ? 120 : 100,
+          content: `<div class="poi-marker${selected ? " is-selected" : ""}" style="--poi-color:${kind.color}"><span class="poi-marker-pin"></span><span class="poi-label">${escapeHtml(poi.name)}</span></div>`,
         });
-        marker.on("click", () => onSelectPoiRef.current(poi));
+        marker.on("click", () => {
+          markerClickRef.current = true;
+          onSelectPoiRef.current(poi);
+          window.setTimeout(() => {
+            markerClickRef.current = false;
+          }, 50);
+        });
         marker.setMap(map);
         return marker;
       });
 
-      if (selectedPoiId) {
+      const last = lastViewRef.current;
+      const centerChanged =
+        last.center[0] !== center[0] || last.center[1] !== center[1];
+      const zoomChanged = last.zoom !== zoom;
+      const selectedChanged = last.selectedPoiId !== selectedPoiId;
+
+      if (selectedPoiId && selectedChanged) {
         const selected = visiblePois.find((poi) => poi.poi_id === selectedPoiId);
         if (selected) {
           map.setZoomAndCenter(13, [selected.longitude, selected.latitude]);
         }
-      } else {
+      } else if (centerChanged || zoomChanged || last.selectedPoiId === undefined) {
         map.setZoomAndCenter(zoom, center);
       }
+
+      lastViewRef.current = { center, zoom, selectedPoiId };
       map.resize();
     });
   }, [mapReady, pois, center, selectedPoiId, zoom]);
@@ -109,6 +133,7 @@ export function AmapView({
     if (!amapKey || !containerRef.current) return;
 
     let cancelled = false;
+    let readyTimer: number | undefined;
 
     const ensureMap = async () => {
       if (!window.AMap) {
@@ -129,9 +154,11 @@ export function AmapView({
           viewMode: "2D",
         });
         mapRef.current = map;
-        map.on("complete", () => {
+        const markReady = () => {
           if (!cancelled) setMapReady(true);
-        });
+        };
+        map.on("complete", markReady);
+        readyTimer = window.setTimeout(markReady, 800);
       } else if (!cancelled) {
         setMapReady(true);
       }
@@ -140,12 +167,32 @@ export function AmapView({
     ensureMap().catch(console.error);
     return () => {
       cancelled = true;
+      if (readyTimer !== undefined) {
+        window.clearTimeout(readyTimer);
+      }
     };
   }, [amapKey]);
 
   useEffect(() => {
     syncMap();
   }, [syncMap]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+
+    const onMapClick = () => {
+      if (markerClickRef.current) {
+        markerClickRef.current = false;
+        return;
+      }
+      onClearPoiRef.current?.();
+    };
+    map.on("click", onMapClick);
+    return () => {
+      map.off("click", onMapClick);
+    };
+  }, [mapReady]);
 
   useEffect(() => {
     const container = containerRef.current;

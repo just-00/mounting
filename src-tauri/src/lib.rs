@@ -36,6 +36,7 @@ pub fn run() {
             commands::get_regions,
             commands::get_pois_by_city,
             commands::get_city_center,
+            commands::get_city_districts,
             commands::ensure_city_poi,
             commands::ensure_poi_prefetch,
             commands::start_poi_prefetch,

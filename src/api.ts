@@ -6,6 +6,7 @@ import type {
   NormalizedRoute,
   NoteRecord,
   PoiRecord,
+  DistrictRef,
   RegionsData,
   RouteRecord,
   RouteSearchResponse,
@@ -27,19 +28,15 @@ export const api = {
     invoke<PoiRecord[]>("get_pois_by_city", { cityCode }),
   getCityCenter: (cityCode: string) =>
     invoke<[number, number]>("get_city_center", { cityCode }),
+  getCityDistricts: (cityCode: string) =>
+    invoke<DistrictRef[]>("get_city_districts", { cityCode }),
   ensureCityPoi: (cityCode: string, rebuild?: boolean) =>
     invoke<number>("ensure_city_poi", { cityCode, rebuild }),
   ensurePoiPrefetch: () => invoke<boolean>("ensure_poi_prefetch"),
   startPoiPrefetch: () => invoke<void>("start_poi_prefetch"),
   getDailySpot: () => invoke<DailySpotResponse>("get_daily_spot"),
-  searchRoutes: (keyword: string, forceRefresh?: boolean, page?: number) =>
-    invoke<RouteSearchResponse>("search_routes", { keyword, forceRefresh, page }),
-  getRouteDetail: (provider: string, externalId: string, forceRefresh?: boolean) =>
-    invoke<NormalizedRoute>("get_route_detail", {
-      provider,
-      externalId,
-      forceRefresh,
-    }),
+  searchRoutes: (keyword: string, forceRefresh?: boolean, page?: number, sortType?: string) =>
+    invoke<RouteSearchResponse>("search_routes", { keyword, forceRefresh, page, sortType }),
   toggleSpotFavorite: (poi: PoiRecord) =>
     invoke<boolean>("toggle_spot_favorite", { poi }),
   toggleSpotVisited: (poi: PoiRecord) =>

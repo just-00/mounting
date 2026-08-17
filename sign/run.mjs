@@ -548,7 +548,11 @@ function isLoginRequiredBody(body) {
   return body.includes("请先登录");
 }
 
-async function runSignTest(keyword = "西湖", page = 1, firstFindPageTime = "", hostname = "localhost") {
+function normalizeSortType(value) {
+  return value === "2" ? "2" : "0";
+}
+
+async function runSignTest(keyword = "西湖", page = 1, firstFindPageTime = "", hostname = "localhost", sortType = "0") {
   installBrowserMocks(hostname);
 
   const { initSync, sign_v1 } = await import("./sign.js");
@@ -558,7 +562,7 @@ async function runSignTest(keyword = "西湖", page = 1, firstFindPageTime = "",
   const params = JSON.stringify({
     key: keyword,
     pageNumber: String(page),
-    sortType: "0",
+    sortType: normalizeSortType(sortType),
     minMileage: "",
     maxMileage: "",
     trackType: "",
@@ -608,6 +612,7 @@ export async function runSearchFlow(keyword = "西湖", options = {}) {
   const autoRefreshCookies = options.autoRefreshCookies ?? true;
   const page = options.page ?? 1;
   const resetSession = options.resetSession ?? false;
+  const sortType = normalizeSortType(options.sortType);
 
   if (resetSession || page === 1) {
     clearSearchSession(keyword);
@@ -635,6 +640,8 @@ export async function runSearchFlow(keyword = "西湖", options = {}) {
       keyword,
       page,
       page === 1 ? "" : firstFindPageTime,
+      "localhost",
+      sortType,
     );
     return searchTrack(params, result, cookies);
   }
@@ -709,6 +716,7 @@ function parseArgv(argv) {
   let page = 1;
   let autoRefreshCookies = true;
   let resetSession = false;
+  let sortType = "0";
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -734,6 +742,12 @@ function parseArgv(argv) {
         throw new Error("--page requires a positive number");
       }
       i += 1;
+    } else if (arg === "--sort-type") {
+      sortType = argv[i + 1];
+      if (sortType == null) {
+        throw new Error("--sort-type requires a value");
+      }
+      i += 1;
     } else {
       positional.push(arg);
     }
@@ -743,7 +757,7 @@ function parseArgv(argv) {
     setCookieDir(path.resolve(cookiesDir));
   }
 
-  return { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession };
+  return { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession, sortType };
 }
 
 function formatCookieSummary(cookies) {
@@ -754,7 +768,7 @@ function formatCookieSummary(cookies) {
 }
 
 async function main() {
-  const { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession } = parseArgv(
+  const { positional, refreshCookies, useJson, page, autoRefreshCookies, resetSession, sortType } = parseArgv(
     process.argv.slice(2),
   );
   jsonMode = useJson;
@@ -802,6 +816,7 @@ async function main() {
       page,
       autoRefreshCookies,
       resetSession,
+      sortType,
     });
     return;
   }

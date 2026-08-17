@@ -5,6 +5,7 @@ use crate::models::{
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub struct Database {
@@ -15,6 +16,7 @@ impl Database {
     pub fn open(root: &Path) -> Result<Self> {
         let path = db_path(root);
         let conn = Connection::open(path).context("open database")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -64,6 +66,11 @@ impl Database {
                 track_preview_url TEXT,
                 source_url TEXT NOT NULL,
                 popularity INTEGER,
+                location TEXT,
+                author TEXT,
+                published_at TEXT,
+                likes INTEGER,
+                collections INTEGER,
                 favorited INTEGER NOT NULL DEFAULT 0,
                 visited INTEGER NOT NULL DEFAULT 0,
                 visited_at TEXT,
@@ -104,6 +111,24 @@ impl Database {
             );
             ",
         )?;
+        self.ensure_column("routes", "location", "TEXT")?;
+        self.ensure_column("routes", "author", "TEXT")?;
+        self.ensure_column("routes", "published_at", "TEXT")?;
+        self.ensure_column("routes", "likes", "INTEGER")?;
+        self.ensure_column("routes", "collections", "INTEGER")?;
+        Ok(())
+    }
+
+    fn ensure_column(&self, table: &str, column: &str, decl: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let exists = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|name| name.ok())
+            .any(|name| name == column);
+        if !exists {
+            self.conn
+                .execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"), [])?;
+        }
         Ok(())
     }
 
@@ -114,7 +139,9 @@ impl Database {
              ON CONFLICT(poi_id) DO UPDATE SET
                name=excluded.name, city_code=excluded.city_code, city_name=excluded.city_name,
                province_name=excluded.province_name, latitude=excluded.latitude, longitude=excluded.longitude,
-               address=excluded.address, types=excluded.types, cover_url=excluded.cover_url, fetched_at=excluded.fetched_at",
+               address=excluded.address, types=excluded.types,
+               cover_url=CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE poi.cover_url END,
+               fetched_at=excluded.fetched_at",
             params![
                 poi.poi_id,
                 poi.name,
@@ -262,7 +289,8 @@ impl Database {
         ).optional()? {
             self.conn.execute(
                 "UPDATE routes SET title=?1, distance=?2, elevation_gain=?3, duration=?4, difficulty=?5,
-                 cover_url=?6, track_preview_url=?7, source_url=?8, popularity=?9 WHERE id=?10",
+                 cover_url=?6, track_preview_url=?7, source_url=?8, popularity=?9, location=?10, author=?11,
+                 published_at=?12, likes=?13, collections=?14 WHERE id=?15",
                 params![
                     route.title,
                     route.distance,
@@ -273,6 +301,11 @@ impl Database {
                     route.track_preview_url,
                     route.source_url,
                     route.popularity,
+                    route.location,
+                    route.author,
+                    route.published_at,
+                    route.likes,
+                    route.collections,
                     existing,
                 ],
             )?;
@@ -281,8 +314,8 @@ impl Database {
         let id = Uuid::new_v4().to_string();
         self.conn.execute(
             "INSERT INTO routes (id, provider, external_id, title, distance, elevation_gain, duration, difficulty,
-             cover_url, track_preview_url, source_url, popularity)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+             cover_url, track_preview_url, source_url, popularity, location, author, published_at, likes, collections)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 id,
                 route.provider,
@@ -296,6 +329,11 @@ impl Database {
                 route.track_preview_url,
                 route.source_url,
                 route.popularity,
+                route.location,
+                route.author,
+                route.published_at,
+                route.likes,
+                route.collections,
             ],
         )?;
         Ok(id)
@@ -365,7 +403,8 @@ impl Database {
     pub fn get_routes(&self, favorited: Option<bool>, visited: Option<bool>) -> Result<Vec<RouteRecord>> {
         let mut sql = String::from(
             "SELECT id, provider, external_id, title, distance, elevation_gain, duration, difficulty,
-                    cover_url, track_preview_url, source_url, favorited, visited, visited_at, favorited_at
+                    cover_url, track_preview_url, source_url, popularity, location, author, published_at,
+                    likes, collections, favorited, visited, visited_at, favorited_at
              FROM routes WHERE 1=1",
         );
         if favorited.is_some() {
@@ -376,55 +415,20 @@ impl Database {
         }
         sql.push_str(" ORDER BY COALESCE(visited_at, favorited_at, id) DESC");
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |row| {
-            Ok(RouteRecord {
-                id: row.get(0)?,
-                provider: row.get(1)?,
-                external_id: row.get(2)?,
-                title: row.get(3)?,
-                distance: row.get(4)?,
-                elevation_gain: row.get(5)?,
-                duration: row.get(6)?,
-                difficulty: row.get(7)?,
-                cover_url: row.get(8)?,
-                track_preview_url: row.get(9)?,
-                source_url: row.get(10)?,
-                favorited: row.get::<_, i32>(11)? != 0,
-                visited: row.get::<_, i32>(12)? != 0,
-                visited_at: row.get(13)?,
-                favorited_at: row.get(14)?,
-            })
-        })?;
+        let rows = stmt.query_map([], map_route_record)?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
     pub fn get_route_by_provider(&self, provider: &str, external_id: &str) -> Result<Option<RouteRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, provider, external_id, title, distance, elevation_gain, duration, difficulty,
-                    cover_url, track_preview_url, source_url, favorited, visited, visited_at, favorited_at
+                    cover_url, track_preview_url, source_url, popularity, location, author, published_at,
+                    likes, collections, favorited, visited, visited_at, favorited_at
              FROM routes WHERE provider = ?1 AND external_id = ?2",
         )?;
-        stmt.query_row(params![provider, external_id], |row| {
-            Ok(RouteRecord {
-                id: row.get(0)?,
-                provider: row.get(1)?,
-                external_id: row.get(2)?,
-                title: row.get(3)?,
-                distance: row.get(4)?,
-                elevation_gain: row.get(5)?,
-                duration: row.get(6)?,
-                difficulty: row.get(7)?,
-                cover_url: row.get(8)?,
-                track_preview_url: row.get(9)?,
-                source_url: row.get(10)?,
-                favorited: row.get::<_, i32>(11)? != 0,
-                visited: row.get::<_, i32>(12)? != 0,
-                visited_at: row.get(13)?,
-                favorited_at: row.get(14)?,
-            })
-        })
-        .optional()
-        .map_err(Into::into)
+        stmt.query_row(params![provider, external_id], map_route_record)
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn add_note(&self, entity_type: &str, entity_id: &str, content: &str) -> Result<NoteRecord> {
@@ -531,4 +535,30 @@ impl Database {
         self.conn.execute("DELETE FROM route_cache", [])?;
         Ok(())
     }
+}
+
+fn map_route_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RouteRecord> {
+    Ok(RouteRecord {
+        id: row.get(0)?,
+        provider: row.get(1)?,
+        external_id: row.get(2)?,
+        title: row.get(3)?,
+        distance: row.get(4)?,
+        elevation_gain: row.get(5)?,
+        duration: row.get(6)?,
+        difficulty: row.get(7)?,
+        cover_url: row.get(8)?,
+        track_preview_url: row.get(9)?,
+        source_url: row.get(10)?,
+        popularity: row.get(11)?,
+        location: row.get(12)?,
+        author: row.get(13)?,
+        published_at: row.get(14)?,
+        likes: row.get(15)?,
+        collections: row.get(16)?,
+        favorited: row.get::<_, i32>(17)? != 0,
+        visited: row.get::<_, i32>(18)? != 0,
+        visited_at: row.get(19)?,
+        favorited_at: row.get(20)?,
+    })
 }

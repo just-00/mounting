@@ -1,22 +1,26 @@
 import { useState } from "react";
 import { api, providerLabel } from "../api";
-import { openRouteDetail } from "../routeDetail";
 import type { NormalizedRoute } from "../types";
 import { RouteCard } from "./RouteCard";
-import { RouteDetailModal } from "./RouteDetailModal";
+
+const ROUTE_SORT_OPTIONS = [
+  { value: "0", label: "综合排名" },
+  { value: "2", label: "轨迹时间" },
+] as const;
+type RouteSortType = (typeof ROUTE_SORT_OPTIONS)[number]["value"];
 
 export function RoutesPage() {
   const [keyword, setKeyword] = useState("");
   const [routes, setRoutes] = useState<NormalizedRoute[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
-  const [detailRoute, setDetailRoute] = useState<NormalizedRoute | null>(null);
+  const [routeSort, setRouteSort] = useState<RouteSortType>("0");
 
-  const search = async (forceRefresh = false) => {
+  const search = async (forceRefresh = false, sortType: RouteSortType = routeSort) => {
     if (!keyword.trim()) return;
     setLoading(true);
     try {
-      const result = await api.searchRoutes(keyword.trim(), forceRefresh);
+      const result = await api.searchRoutes(keyword.trim(), forceRefresh, undefined, sortType);
       setRoutes(result.routes);
       setErrors(result.provider_errors);
     } finally {
@@ -25,8 +29,8 @@ export function RoutesPage() {
   };
 
   return (
-    <div>
-      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+    <div className="routes-page">
+      <div className="card routes-search" style={{ padding: 16, marginBottom: 16 }}>
         <div className="field" style={{ marginBottom: 0 }}>
           <label>搜索路线（Enter 搜索）</label>
           <div style={{ display: "flex", gap: 8 }}>
@@ -41,6 +45,23 @@ export function RoutesPage() {
               placeholder="输入路线名称、山名、地点"
               style={{ flex: 1 }}
             />
+            <select
+              aria-label="路线排序"
+              value={routeSort}
+              onChange={(e) => {
+                const next = e.target.value as RouteSortType;
+                setRouteSort(next);
+                if (keyword.trim()) {
+                  void search(false, next);
+                }
+              }}
+            >
+              {ROUTE_SORT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
             <button className="btn btn-primary" onClick={() => search()}>
               搜索
             </button>
@@ -73,15 +94,10 @@ export function RoutesPage() {
                 await api.toggleRouteVisited(route);
                 await search();
               }}
-              onOpenDetail={() => openRouteDetail(route, setDetailRoute)}
             />
           ))}
           {!routes.length && <div className="empty-state">输入关键词后按 Enter 搜索</div>}
         </div>
-      )}
-
-      {detailRoute && (
-        <RouteDetailModal route={detailRoute} onClose={() => setDetailRoute(null)} />
       )}
     </div>
   );

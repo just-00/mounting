@@ -22,6 +22,14 @@ impl RouteCache {
         hex::encode(hasher.finalize())
     }
 
+    fn search_key(provider: &str, keyword: &str, page: u32, sort_type: &str) -> String {
+        if sort_type == "0" {
+            format!("search:{provider}:{keyword}:p{page}")
+        } else {
+            format!("search:{provider}:{keyword}:p{page}:s{sort_type}")
+        }
+    }
+
     pub fn cache_path(&self, key: &str) -> PathBuf {
         self.dir.join(format!("{}.json", Self::hash_key(key)))
     }
@@ -31,8 +39,9 @@ impl RouteCache {
         provider: &str,
         keyword: &str,
         page: u32,
+        sort_type: &str,
     ) -> Result<Option<(Vec<NormalizedRoute>, crate::models::RoutePagination)>> {
-        let key = format!("search:{provider}:{keyword}:p{page}");
+        let key = Self::search_key(provider, keyword, page, sort_type);
         let path = self.cache_path(&key);
         if !path.exists() {
             return Ok(None);
@@ -51,10 +60,11 @@ impl RouteCache {
         provider: &str,
         keyword: &str,
         page: u32,
+        sort_type: &str,
         routes: &[NormalizedRoute],
         pagination: &crate::models::RoutePagination,
     ) -> Result<()> {
-        let key = format!("search:{provider}:{keyword}:p{page}");
+        let key = Self::search_key(provider, keyword, page, sort_type);
         self.write(
             &key,
             &SearchCacheEntry {

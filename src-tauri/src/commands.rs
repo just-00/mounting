@@ -2,10 +2,14 @@ use crate::config;
 use crate::daily::{compute_daily_spot, resolve_city_codes};
 use crate::media;
 use crate::models::{
-    AppConfig, DailySpotResponse, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
+    AppConfig, DailySpotResponse, DistrictRef, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
     RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord, TwoBuluSessionStatus,
 };
-use crate::poi::{fetch_city_center, maybe_start_prefetch, normalize_poi_cover, spawn_city_poi_fetch, spawn_prefetch};
+use crate::poi::{
+    fetch_city_center, fetch_city_districts, filter_primary_pois, maybe_start_prefetch,
+    median_poi_center, normalize_poi_cover, read_city_center_cache, read_city_districts_cache,
+    spawn_city_poi_fetch, spawn_prefetch, write_city_center_cache, write_city_districts_cache,
+};
 use crate::routes;
 use crate::state::AppState;
 use std::collections::HashMap;
@@ -74,17 +78,55 @@ pub fn get_regions(state: State<'_, AppState>) -> Result<RegionsData, String> {
 pub fn get_pois_by_city(state: State<'_, AppState>, city_code: String) -> Result<Vec<PoiRecord>, String> {
     state
         .with_db(|db| db.get_pois_by_city(&city_code))
-        .map(|pois| pois.into_iter().map(normalize_poi_cover).collect())
+        .map(|pois| {
+            filter_primary_pois(pois)
+                .into_iter()
+                .map(normalize_poi_cover)
+                .collect()
+        })
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn get_city_center(state: State<'_, AppState>, city_code: String) -> Result<[f64; 2], String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    if let Some(center) = read_city_center_cache(&root, &city_code) {
+        return Ok(center);
+    }
+    if let Some(center) = state
+        .with_db(|db| db.get_pois_by_city(&city_code))
+        .ok()
+        .and_then(|pois| median_poi_center(&pois))
+    {
+        let _ = write_city_center_cache(&root, &city_code, center);
+        return Ok(center);
+    }
     let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
     let (lng, lat) = fetch_city_center(&amap_key, &city_code)
         .await
         .map_err(|e| e.to_string())?;
-    Ok([lng, lat])
+    let center = [lng, lat];
+    let _ = write_city_center_cache(&root, &city_code, center);
+    Ok(center)
+}
+
+#[tauri::command]
+pub async fn get_city_districts(
+    state: State<'_, AppState>,
+    city_code: String,
+) -> Result<Vec<DistrictRef>, String> {
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    if let Some(list) = read_city_districts_cache(&root, &city_code) {
+        if !list.is_empty() {
+            return Ok(list);
+        }
+    }
+    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
+    let list = fetch_city_districts(&amap_key, &city_code)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = write_city_districts_cache(&root, &city_code, &list);
+    Ok(list)
 }
 
 #[tauri::command]
@@ -137,9 +179,11 @@ pub async fn search_routes(
     keyword: String,
     force_refresh: Option<bool>,
     page: Option<u32>,
+    sort_type: Option<String>,
 ) -> Result<RouteSearchResponse, String> {
     let force_refresh = force_refresh.unwrap_or(false);
     let page = page.unwrap_or(1).max(1);
+    let sort_type = sort_type.unwrap_or_else(|| "0".into());
     let providers: HashMap<String, bool> = state
         .with_config(|c| {
             c.route_providers
@@ -163,6 +207,7 @@ pub async fn search_routes(
         force_refresh,
         &storage_root,
         page,
+        &sort_type,
     )
         .await
         .map_err(|e| e.to_string())?;

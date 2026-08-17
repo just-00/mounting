@@ -7,6 +7,6 @@
     "core:default",
     "dialog:default",
     "fs:default",
-    "opener:allow-default-urls"
+    "opener:default"
   ]
 }

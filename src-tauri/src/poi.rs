@@ -1,5 +1,5 @@
 use crate::daily::{resolve_city_codes, try_lock_after_poi_fetch};
-use crate::models::PoiRecord;
+use crate::models::{DistrictRef, PoiRecord};
 use crate::regions::Regions;
 use anyhow::Result;
 use reqwest::Client;
@@ -92,12 +92,11 @@ where
             };
             let client = client.clone();
             let amap_key = amap_key.to_string();
-            let city_name = city_name.clone();
             let city_code_owned = city_code.to_string();
             let keyword = job.keyword.clone();
             let page = job.page;
             in_flight.spawn(async move {
-                fetch_amap_page(&client, &amap_key, &city_name, &city_code_owned, &keyword, page).await
+                fetch_amap_page(&client, &amap_key, &city_code_owned, &keyword, page).await
             });
         }
 
@@ -126,8 +125,22 @@ where
 
         let mut batch = Vec::new();
         for p in pois {
+            if !amap_poi_in_city(&p, city_code, &city_name) {
+                eprintln!(
+                    "[poi] skip out-of-city city={city_code} keyword={keyword} page={page} id={} name={} adcode={} cityname={}",
+                    p.id, p.name, p.adcode, p.cityname
+                );
+                continue;
+            }
             let poi = map_amap_poi(&p, city_code, &city_name, &province_name);
             if poi.latitude == 0.0 && poi.longitude == 0.0 {
+                continue;
+            }
+            if is_secondary_poi_name(&poi.name) {
+                eprintln!(
+                    "[poi] skip sub-poi city={city_code} keyword={keyword} page={page} id={} name={}",
+                    poi.poi_id, poi.name
+                );
                 continue;
             }
             if seen_ids.insert(poi.poi_id.clone()) {
@@ -137,6 +150,14 @@ where
                 );
                 collected.push(poi.clone());
                 batch.push(poi);
+            } else if !poi.cover_url.is_empty() {
+                if let Some(existing) = collected.iter_mut().find(|item| item.poi_id == poi.poi_id) {
+                    let merged = merge_cover_url(&existing.cover_url, &poi.cover_url);
+                    if merged != existing.cover_url {
+                        existing.cover_url = merged;
+                        batch.push(existing.clone());
+                    }
+                }
             }
         }
         if !batch.is_empty() {
@@ -156,20 +177,20 @@ where
 async fn fetch_amap_page(
     client: &Client,
     amap_key: &str,
-    city_name: &str,
     city_code: &str,
     keyword: &str,
     page: u32,
 ) -> Result<PageFetchResult> {
     let started = Instant::now();
+    let search_city = amap_search_adcode(city_code);
     let url = format!(
         "https://restapi.amap.com/v3/place/text?key={}&keywords={}&city={}&citylimit=true&offset=25&page={}&extensions=all",
         amap_key,
         urlencoding::encode(keyword),
-        urlencoding::encode(city_name),
+        search_city,
         page
     );
-    eprintln!("[poi] request city={city_code} keyword={keyword} page={page}");
+    eprintln!("[poi] request city={city_code} search_city={search_city} keyword={keyword} page={page}");
     let body = client.get(&url).send().await?.text().await?;
     let elapsed_ms = started.elapsed().as_millis();
     let resp: AmapPlaceResponse = serde_json::from_str(&body).map_err(|err| {
@@ -252,6 +273,9 @@ pub fn spawn_city_poi_fetch(app: AppHandle, city_code: String, rebuild: bool) ->
             .await?;
 
             write_poi_backup(&root, city_code_ref, &collected)?;
+            if let Some(center) = median_poi_center(&collected) {
+                let _ = write_city_center_cache(&root, city_code_ref, center);
+            }
             eprintln!("[poi] city done code={city_code_ref} total={}", collected.len());
 
             let recommendation = state.with_config(|c| c.recommendation.clone())?;
@@ -287,32 +311,87 @@ pub fn spawn_city_poi_fetch(app: AppHandle, city_code: String, rebuild: bool) ->
 }
 
 pub async fn fetch_city_center(amap_key: &str, city_code: &str) -> Result<(f64, f64)> {
+    let districts = fetch_amap_districts(amap_key, city_code, 0).await?;
+    let center = districts
+        .into_iter()
+        .find_map(|d| parse_center(&d.center))
+        .ok_or_else(|| anyhow::anyhow!("未找到城市中心坐标"))?;
+    Ok((center[0], center[1]))
+}
+
+pub async fn fetch_city_districts(amap_key: &str, city_code: &str) -> Result<Vec<DistrictRef>> {
+    let mut districts = collect_county_districts(&fetch_amap_districts(amap_key, city_code, 1).await?, city_code);
+    if districts.is_empty() {
+        districts = collect_county_districts(&fetch_amap_districts(amap_key, city_code, 2).await?, city_code);
+    }
+    districts.sort_by(|a, b| a.code.cmp(&b.code));
+    Ok(districts)
+}
+
+async fn fetch_amap_districts(amap_key: &str, keywords: &str, subdistrict: u8) -> Result<Vec<AmapDistrict>> {
     if amap_key.is_empty() {
         anyhow::bail!("高德 API Key 未配置");
     }
     let client = Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
     let url = format!(
-        "https://restapi.amap.com/v3/config/district?keywords={city_code}&subdistrict=0&extensions=base&key={amap_key}"
+        "https://restapi.amap.com/v3/config/district?keywords={keywords}&subdistrict={subdistrict}&extensions=base&key={amap_key}"
     );
     let body = client.get(&url).send().await?.text().await?;
     let resp: AmapDistrictResponse = serde_json::from_str(&body)?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
-        anyhow::bail!("高德城市定位失败: {info}");
+        anyhow::bail!("高德行政区查询失败: {info}");
     }
-    let center = resp
-        .districts
-        .and_then(|items| items.into_iter().next())
-        .and_then(|d| d.center)
-        .ok_or_else(|| anyhow::anyhow!("未找到城市中心坐标"))?;
+    Ok(resp.districts.unwrap_or_default())
+}
+
+fn collect_county_districts(items: &[AmapDistrict], city_code: &str) -> Vec<DistrictRef> {
+    let mut result = Vec::new();
+    collect_county_districts_into(items, city_code, &mut result);
+    result
+}
+
+fn collect_county_districts_into(items: &[AmapDistrict], city_code: &str, result: &mut Vec<DistrictRef>) {
+    for item in items {
+        if is_county_level(&item.level, &item.name)
+            && item.adcode != city_code
+            && !result.iter().any(|d| d.code == item.adcode)
+        {
+            if let Some(center) = parse_center(&item.center) {
+                result.push(DistrictRef {
+                    code: item.adcode.clone(),
+                    name: item.name.clone(),
+                    center,
+                });
+            }
+        }
+        collect_county_districts_into(&item.districts, city_code, result);
+    }
+}
+
+fn is_county_level(level: &str, name: &str) -> bool {
+    if name.is_empty() || name == "市辖区" {
+        return false;
+    }
+    if level == "street" || level == "city" || level == "province" || level == "country" {
+        return false;
+    }
+    if level == "district" {
+        return true;
+    }
+    name.ends_with('区')
+        || name.ends_with('县')
+        || name.ends_with('旗')
+        || name.ends_with("自治县")
+        || name.ends_with("自治旗")
+}
+
+fn parse_center(center: &str) -> Option<[f64; 2]> {
     let parts: Vec<&str> = center.split(',').collect();
     if parts.len() != 2 {
-        anyhow::bail!("invalid center {center}");
+        return None;
     }
-    Ok((
-        parts[0].parse().unwrap_or(0.0),
-        parts[1].parse().unwrap_or(0.0),
-    ))
+    Some([parts[0].parse().ok()?, parts[1].parse().ok()?])
 }
 
 fn pick_best_cover_url(photos: Option<&[AmapPhoto]>) -> String {
@@ -332,6 +411,10 @@ pub fn normalize_cover_url(url: &str) -> String {
     if url.is_empty() {
         return String::new();
     }
+    let mut url = url.to_string();
+    if let Some(rest) = url.strip_prefix("http://") {
+        url = format!("https://{rest}");
+    }
     if url.contains("showpic/") && !url.contains("type=pic") {
         if url.contains('?') {
             format!("{url}&type=pic")
@@ -339,13 +422,56 @@ pub fn normalize_cover_url(url: &str) -> String {
             format!("{url}?type=pic")
         }
     } else {
-        url.to_string()
+        url
+    }
+}
+
+pub fn merge_cover_url(existing: &str, incoming: &str) -> String {
+    let existing = normalize_cover_url(existing);
+    let incoming = normalize_cover_url(incoming);
+    if incoming.is_empty() {
+        existing
+    } else if existing.is_empty() {
+        incoming
+    } else if photo_url_score(&incoming) > photo_url_score(&existing) {
+        incoming
+    } else {
+        existing
     }
 }
 
 pub fn normalize_poi_cover(mut poi: PoiRecord) -> PoiRecord {
     poi.cover_url = normalize_cover_url(&poi.cover_url);
     poi
+}
+
+fn split_sub_poi_name(name: &str) -> Option<(&str, &str)> {
+    let (index, ch) = name
+        .char_indices()
+        .find(|(_, c)| matches!(c, '-' | '—' | '－' | '–'))?;
+    if index == 0 {
+        return None;
+    }
+    let child_start = index + ch.len_utf8();
+    if child_start >= name.len() {
+        return None;
+    }
+    let parent = name[..index].trim();
+    let child = name[child_start..].trim();
+    if parent.chars().count() < 2 || child.is_empty() {
+        return None;
+    }
+    Some((parent, child))
+}
+
+pub fn is_secondary_poi_name(name: &str) -> bool {
+    split_sub_poi_name(name).is_some()
+}
+
+pub fn filter_primary_pois(pois: Vec<PoiRecord>) -> Vec<PoiRecord> {
+    pois.into_iter()
+        .filter(|poi| !is_secondary_poi_name(&poi.name))
+        .collect()
 }
 
 fn photo_url_score(url: &str) -> u64 {
@@ -405,6 +531,50 @@ fn parse_usize_at(text: &str) -> Option<(usize, usize)> {
     text[..len].parse().ok().map(|n| (n, len))
 }
 
+fn amap_search_adcode(city_code: &str) -> &str {
+    match city_code {
+        "110100" => "110000",
+        "120100" => "120000",
+        "310100" => "310000",
+        "500100" => "500000",
+        other => other,
+    }
+}
+
+fn city_adcode_prefix(city_code: &str) -> &str {
+    let search_code = amap_search_adcode(city_code);
+    if search_code.len() >= 6 && search_code.ends_with("0000") {
+        return &search_code[..2];
+    }
+    if search_code.len() >= 4 && search_code.ends_with("00") {
+        return &search_code[..4];
+    }
+    search_code
+}
+
+fn adcode_in_city(poi_adcode: &str, city_code: &str) -> bool {
+    let prefix = city_adcode_prefix(city_code);
+    !poi_adcode.is_empty() && poi_adcode.starts_with(prefix)
+}
+
+fn city_name_matches(poi_cityname: &str, city_name: &str) -> bool {
+    if poi_cityname.is_empty() || city_name.is_empty() {
+        return false;
+    }
+    let expected = city_name.trim_end_matches('市');
+    poi_cityname == city_name || poi_cityname.trim_end_matches('市') == expected
+}
+
+fn amap_poi_in_city(poi: &AmapPoi, city_code: &str, city_name: &str) -> bool {
+    if adcode_in_city(&poi.adcode, city_code) {
+        return true;
+    }
+    if poi.adcode.is_empty() {
+        return city_name_matches(&poi.cityname, city_name);
+    }
+    false
+}
+
 fn map_amap_poi(
     p: &AmapPoi,
     city_code: &str,
@@ -455,15 +625,78 @@ pub fn persist_city_poi(
     }
 
     write_poi_backup(storage_root, city_code, collected)?;
+    if let Some(center) = median_poi_center(collected) {
+        let _ = write_city_center_cache(storage_root, city_code, center);
+    }
 
     Ok(collected.len())
 }
 
 fn write_poi_backup(storage_root: &Path, city_code: &str, collected: &[PoiRecord]) -> Result<()> {
-    let backup_dir = crate::config::cache_root(storage_root).join("poi");
+    let backup_dir = poi_cache_dir(storage_root);
     std::fs::create_dir_all(&backup_dir)?;
     let backup_path = backup_dir.join(format!("{city_code}.json"));
     std::fs::write(backup_path, serde_json::to_string_pretty(collected)?)?;
+    Ok(())
+}
+
+fn poi_cache_dir(storage_root: &Path) -> std::path::PathBuf {
+    crate::config::cache_root(storage_root).join("poi")
+}
+
+fn city_center_cache_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{city_code}.center.json"))
+}
+
+fn city_districts_cache_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{city_code}.districts.json"))
+}
+
+pub fn median_poi_center(pois: &[PoiRecord]) -> Option<[f64; 2]> {
+    let mut points: Vec<[f64; 2]> = pois
+        .iter()
+        .filter(|poi| poi.latitude != 0.0 || poi.longitude != 0.0)
+        .map(|poi| [poi.longitude, poi.latitude])
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    points.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+    let lng = points[points.len() / 2][0];
+    points.sort_by(|a, b| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal));
+    let lat = points[points.len() / 2][1];
+    Some([lng, lat])
+}
+
+pub fn read_city_center_cache(storage_root: &Path, city_code: &str) -> Option<[f64; 2]> {
+    let text = std::fs::read_to_string(city_center_cache_path(storage_root, city_code)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn write_city_center_cache(storage_root: &Path, city_code: &str, center: [f64; 2]) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        city_center_cache_path(storage_root, city_code),
+        serde_json::to_string(&center)?,
+    )?;
+    Ok(())
+}
+
+pub fn read_city_districts_cache(storage_root: &Path, city_code: &str) -> Option<Vec<DistrictRef>> {
+    let text = std::fs::read_to_string(city_districts_cache_path(storage_root, city_code)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn write_city_districts_cache(
+    storage_root: &Path,
+    city_code: &str,
+    districts: &[DistrictRef],
+) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        city_districts_cache_path(storage_root, city_code),
+        serde_json::to_string(districts)?,
+    )?;
     Ok(())
 }
 
@@ -547,7 +780,16 @@ struct AmapDistrictResponse {
 
 #[derive(Debug, Deserialize)]
 struct AmapDistrict {
-    center: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    adcode: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    center: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    level: String,
+    #[serde(default)]
+    districts: Vec<AmapDistrict>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -564,6 +806,10 @@ struct AmapPoi {
     location: String,
     #[serde(default, deserialize_with = "deserialize_flexible_string")]
     address: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    adcode: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    cityname: String,
     #[serde(default, rename = "type", deserialize_with = "deserialize_flexible_string")]
     type_: String,
     photos: Option<Vec<AmapPhoto>>,
@@ -631,7 +877,7 @@ mod tests {
     fn pick_best_cover_url_returns_one_when_scores_tie() {
         let photos = vec![photo("http://example.com/a.jpg"), photo("http://example.com/b.jpg")];
         let picked = pick_best_cover_url(Some(&photos));
-        assert!(picked == "http://example.com/a.jpg" || picked == "http://example.com/b.jpg");
+        assert!(picked == "https://example.com/a.jpg" || picked == "https://example.com/b.jpg");
     }
 
     #[test]
@@ -644,7 +890,21 @@ mod tests {
     fn normalize_cover_url_upgrades_showpic_thumbnail() {
         assert_eq!(
             normalize_cover_url("http://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123"),
-            "http://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123?type=pic"
+            "https://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123?type=pic"
+        );
+    }
+
+    #[test]
+    fn merge_cover_url_keeps_existing_when_incoming_empty() {
+        let existing = "https://store.is.autonavi.com/showpic/abc?type=pic";
+        assert_eq!(merge_cover_url(existing, ""), existing);
+    }
+
+    #[test]
+    fn merge_cover_url_fills_empty_existing() {
+        assert_eq!(
+            merge_cover_url("", "http://store.is.autonavi.com/showpic/abc"),
+            "https://store.is.autonavi.com/showpic/abc?type=pic"
         );
     }
 
@@ -658,5 +918,127 @@ mod tests {
     fn normalize_cover_url_leaves_aos_comment_unchanged() {
         let url = "https://aos-comment.amap.com/B01FE18UEJ/comment/6baaec580ec7a96a37ec189da41ff77d_2048_2048_80.jpg";
         assert_eq!(normalize_cover_url(url), url);
+    }
+
+    #[test]
+    fn collect_county_districts_keeps_qu_xian_and_county_city() {
+        let json = r#"{
+          "status": "1",
+          "districts": [{
+            "name": "石家庄市",
+            "adcode": "130100",
+            "center": "114.514793,38.042228",
+            "level": "city",
+            "districts": [
+              { "name": "长安区", "adcode": "130102", "center": "114.5393,38.0368", "level": "district" },
+              { "name": "井陉县", "adcode": "130121", "center": "114.1452,38.0322", "level": "district" },
+              { "name": "辛集市", "adcode": "130181", "center": "115.2176,37.9431", "level": "district" },
+              { "name": "市辖区", "adcode": "130101", "center": "114.514793,38.042228", "level": "district" }
+            ]
+          }]
+        }"#;
+        let resp: AmapDistrictResponse = serde_json::from_str(json).unwrap();
+        let list = collect_county_districts(&resp.districts.unwrap_or_default(), "130100");
+        let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["长安区", "井陉县", "辛集市"]);
+    }
+
+    #[test]
+    fn is_county_level_skips_city_and_street() {
+        assert!(is_county_level("district", "东城区"));
+        assert!(is_county_level("district", "克什克腾旗"));
+        assert!(!is_county_level("city", "石家庄市"));
+        assert!(!is_county_level("street", "朝阳门街道"));
+        assert!(!is_county_level("district", "市辖区"));
+    }
+
+    #[test]
+    fn amap_search_adcode_maps_municipalities() {
+        assert_eq!(amap_search_adcode("110100"), "110000");
+        assert_eq!(amap_search_adcode("500100"), "500000");
+        assert_eq!(amap_search_adcode("510100"), "510100");
+    }
+
+    #[test]
+    fn adcode_in_city_keeps_local_and_drops_outsiders() {
+        assert!(adcode_in_city("110108", "110100"));
+        assert!(adcode_in_city("110119", "110100"));
+        assert!(!adcode_in_city("360681", "110100"));
+        assert!(adcode_in_city("510104", "510100"));
+        assert!(!adcode_in_city("510300", "510100"));
+        assert!(adcode_in_city("500237", "500100"));
+        assert!(!adcode_in_city("130102", "110100"));
+    }
+
+    #[test]
+    fn amap_poi_in_city_uses_cityname_when_adcode_missing() {
+        let beijing = AmapPoi {
+            id: "1".into(),
+            name: "香山".into(),
+            location: "116.1,39.9".into(),
+            address: String::new(),
+            adcode: String::new(),
+            cityname: "北京市".into(),
+            type_: String::new(),
+            photos: None,
+        };
+        let guixi = AmapPoi {
+            id: "2".into(),
+            name: "龙虎山".into(),
+            location: "117.0,28.1".into(),
+            address: "贵溪市".into(),
+            adcode: "360681".into(),
+            cityname: "鹰潭市".into(),
+            type_: String::new(),
+            photos: None,
+        };
+        assert!(amap_poi_in_city(&beijing, "110100", "北京市"));
+        assert!(!amap_poi_in_city(&guixi, "110100", "北京市"));
+    }
+
+    #[test]
+    fn secondary_poi_name_drops_parent_child_places() {
+        assert!(is_secondary_poi_name("故宫博物院-北门"));
+        assert!(is_secondary_poi_name("故宫博物院-皇极殿"));
+        assert!(is_secondary_poi_name("故宫博物院—慈宁宫"));
+        assert!(!is_secondary_poi_name("故宫博物院"));
+        assert!(!is_secondary_poi_name("北海公园"));
+        assert!(!is_secondary_poi_name("-北门"));
+    }
+
+    fn sample_poi(lng: f64, lat: f64) -> PoiRecord {
+        PoiRecord {
+            poi_id: format!("{lng},{lat}"),
+            name: "景点".into(),
+            city_code: "320100".into(),
+            city_name: "南京市".into(),
+            province_name: "江苏省".into(),
+            latitude: lat,
+            longitude: lng,
+            address: String::new(),
+            types: String::new(),
+            cover_url: String::new(),
+            favorited: false,
+            visited: false,
+            spot_id: None,
+        }
+    }
+
+    #[test]
+    fn median_poi_center_ignores_outliers() {
+        let pois = vec![
+            sample_poi(118.7, 32.0),
+            sample_poi(118.8, 32.05),
+            sample_poi(118.9, 32.1),
+            sample_poi(116.4, 39.9),
+        ];
+        let center = median_poi_center(&pois).unwrap();
+        assert!((center[0] - 118.8).abs() < 0.15);
+        assert!((center[1] - 32.05).abs() < 0.15);
+    }
+
+    #[test]
+    fn median_poi_center_empty() {
+        assert_eq!(median_poi_center(&[]), None);
     }
 }

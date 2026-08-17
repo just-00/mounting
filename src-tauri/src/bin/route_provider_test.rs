@@ -18,7 +18,7 @@ async fn main() -> Result<()> {
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("search 需要关键词，例如: 武功山"))?;
             let storage_root = storage_root_from_env()?;
-            let routes = TwoBuluProvider::search(&storage_root, &keyword, 1).await?;
+            let routes = TwoBuluProvider::search(&storage_root, &keyword, 1, "0").await?;
             println!("两步路搜索「{keyword}」: {} 条", routes.0.len());
             for route in routes.0 {
                 println!("- {} ({}) {:?}", route.title, route.external_id, route.distance);

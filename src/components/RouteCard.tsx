@@ -1,14 +1,44 @@
 import type { NormalizedRoute } from "../types";
-import { openExternalUrl } from "../openExternal";
+import { openRouteDetail } from "../routeDetail";
+
 interface Props {
   route: NormalizedRoute;
   onFavorite: () => void;
   onVisited: () => void;
-  onOpenDetail: () => void;
 }
 
-export function RouteCard({ route, onFavorite, onVisited, onOpenDetail }: Props) {
+function metaBits(route: NormalizedRoute) {
+  return [
+    route.distance != null ? `${route.distance} km` : null,
+    route.duration,
+    route.difficulty,
+    route.location,
+  ].filter(Boolean);
+}
+
+function dateBits(route: NormalizedRoute) {
+  return [validPublishedAt(route.published_at)].filter(Boolean);
+}
+
+function validPublishedAt(value: string | null | undefined) {
+  if (!value) return null;
+  if (value.startsWith("1970-01-01")) return null;
+  return value;
+}
+
+function statBits(route: NormalizedRoute) {
+  return [
+    route.popularity != null ? `下载 ${route.popularity}` : null,
+    route.likes != null ? `赞 ${route.likes}` : null,
+    route.collections != null ? `收藏 ${route.collections}` : null,
+  ].filter(Boolean);
+}
+
+export function RouteCard({ route, onFavorite, onVisited }: Props) {
   const imageUrl = route.cover_url || route.track_preview_url;
+  const meta = metaBits(route);
+  const date = dateBits(route);
+  const stats = statBits(route);
 
   return (
     <div className="route-card card">
@@ -21,41 +51,35 @@ export function RouteCard({ route, onFavorite, onVisited, onOpenDetail }: Props)
           }}
         />
       ) : (
-        <div
-          className="route-card-placeholder"
-          style={{
-            width: 120,
-            minHeight: 80,
-            background: "#f0ebe3",
-            borderRadius: 8,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "#8a8178",
-            fontSize: "0.85rem",
-          }}
-        >
-          暂无封面
-        </div>
+        <div className="route-card-placeholder">暂无封面</div>
       )}
       <div>
-        <strong style={{ display: "block", marginBottom: 8 }}>{route.title}</strong>
-        <div className="muted" style={{ fontSize: "0.9rem", marginBottom: 10 }}>
-          {[
-            route.distance != null ? `${route.distance} km` : null,
-            route.elevation_gain != null ? `爬升 ${route.elevation_gain} m` : null,
-            route.duration,
-            route.difficulty,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </div>
+        <strong style={{ display: "block", marginBottom: 6 }}>{route.title}</strong>
+        {meta.length ? (
+          <div className="muted" style={{ fontSize: "0.9rem", marginBottom: 4 }}>
+            {meta.join(" · ")}
+          </div>
+        ) : null}
+        {date.length ? (
+          <div className="muted" style={{ fontSize: "0.85rem", marginBottom: 4 }}>
+            {date.join(" · ")}
+          </div>
+        ) : null}
+        {stats.length ? (
+          <div className="muted" style={{ fontSize: "0.85rem", marginBottom: 10 }}>
+            {stats.join(" · ")}
+          </div>
+        ) : (
+          <div style={{ marginBottom: 10 }} />
+        )}
         <div className="route-card-actions">
           <button
+            type="button"
             className="btn"
+            disabled={!route.source_url}
             onClick={(e) => {
               e.stopPropagation();
-              onOpenDetail();
+              openRouteDetail(route);
             }}
           >
             详情
@@ -70,23 +94,13 @@ export function RouteCard({ route, onFavorite, onVisited, onOpenDetail }: Props)
             {route.favorited ? "取消收藏" : "收藏"}
           </button>
           <button
-            className="btn"
+            className={`btn ${route.visited ? "btn-primary" : ""}`}
             onClick={(e) => {
               e.stopPropagation();
               onVisited();
             }}
           >
             {route.visited ? "取消去过" : "标记去过"}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              openExternalUrl(route.source_url).catch(console.error);
-            }}
-          >
-            原文
           </button>
         </div>
       </div>

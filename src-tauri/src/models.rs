@@ -38,6 +38,13 @@ pub struct CityRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistrictRef {
+    pub code: String,
+    pub name: String,
+    pub center: [f64; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvinceRef {
     pub code: String,
     pub name: String,
@@ -88,6 +95,16 @@ pub struct NormalizedRoute {
     pub track_preview_url: Option<String>,
     pub source_url: String,
     pub popularity: Option<i64>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub likes: Option<i64>,
+    #[serde(default)]
+    pub collections: Option<i64>,
     pub favorited: bool,
     pub visited: bool,
     pub route_id: Option<String>,
@@ -143,6 +160,12 @@ pub struct RouteRecord {
     pub cover_url: Option<String>,
     pub track_preview_url: Option<String>,
     pub source_url: String,
+    pub popularity: Option<i64>,
+    pub location: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+    pub likes: Option<i64>,
+    pub collections: Option<i64>,
     pub favorited: bool,
     pub visited: bool,
     pub visited_at: Option<String>,

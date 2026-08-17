@@ -44,7 +44,7 @@ export function SpotCard({ spot, onFavorite, onVisited }: Props) {
           <button className="btn btn-primary" onClick={onFavorite}>
             取消收藏
           </button>
-          <button className="btn" onClick={onVisited}>
+          <button className={`btn ${spot.visited ? "btn-primary" : ""}`} onClick={onVisited}>
             {spot.visited ? "取消去过" : "标记去过"}
           </button>
         </div>

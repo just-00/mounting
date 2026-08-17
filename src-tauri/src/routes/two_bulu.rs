@@ -27,12 +27,14 @@ impl TwoBuluProvider {
         storage_root: &Path,
         keyword: &str,
         page: u32,
+        sort_type: &str,
     ) -> Result<(Vec<NormalizedRoute>, RoutePagination)> {
         ensure_cache_dir(storage_root)?;
 
         let script = sign_script_path()?;
         let cookies_dir = cache_dir(storage_root);
         let page_arg = page.max(1).to_string();
+        let sort_arg = normalize_sort_type(sort_type).to_string();
         let output = tokio::process::Command::new("node")
             .arg(&script)
             .arg("search")
@@ -42,6 +44,8 @@ impl TwoBuluProvider {
             .arg(&cookies_dir)
             .arg("--page")
             .arg(&page_arg)
+            .arg("--sort-type")
+            .arg(&sort_arg)
             .arg(keyword)
             .output()
             .await
@@ -117,6 +121,14 @@ impl TwoBuluProvider {
 
 pub fn cache_dir(storage_root: &Path) -> PathBuf {
     storage_root.join("cache").join("2bulu")
+}
+
+pub fn normalize_sort_type(value: &str) -> &'static str {
+    if value == "2" {
+        "2"
+    } else {
+        "0"
+    }
 }
 
 pub fn cookies_file(storage_root: &Path) -> PathBuf {
@@ -355,8 +367,11 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
     let cover_sel = Selector::parse("img.guiji_pic").unwrap();
     let preview_sel = Selector::parse(".right_pic img").unwrap();
     let s1_sel = Selector::parse(".s1").unwrap();
-    let s2_sel = Selector::parse(".s2").unwrap();
+    let s3_sel = Selector::parse(".s3").unwrap();
     let s4_sel = Selector::parse(".s4").unwrap();
+    let s5_sel = Selector::parse(".s5").unwrap();
+    let s7_sel = Selector::parse(".s7").unwrap();
+    let li_sel = Selector::parse("ul li").unwrap();
     let mut routes = Vec::new();
 
     for item in document.select(&item_sel) {
@@ -386,24 +401,42 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
             .next()
             .map(|n| n.text().collect::<String>())
             .and_then(|text| extract_km(&text));
-        let elevation_gain = item
-            .select(&s2_sel)
-            .next()
-            .and_then(|n| n.text().collect::<String>().trim().parse().ok());
         let popularity = item
             .select(&s4_sel)
             .next()
             .map(|n| n.text().collect::<String>())
             .and_then(|text| extract_downloads(&text));
-        let cover_url = item
-            .select(&cover_sel)
+        let likes = item
+            .select(&s3_sel)
             .next()
-            .and_then(|img| img.value().attr("src").map(str::to_string));
+            .map(|n| n.text().collect::<String>())
+            .and_then(|text| extract_paren_count(&text));
+        let collections = item
+            .select(&s5_sel)
+            .next()
+            .map(|n| n.text().collect::<String>())
+            .and_then(|text| extract_paren_count(&text));
+        let (author, published_at) = item
+            .select(&s7_sel)
+            .next()
+            .map(|n| parse_author_meta(&n.text().collect::<String>()))
+            .unwrap_or((None, None));
+        let location = item.select(&li_sel).find_map(|li| {
+            let has_stats =
+                li.select(&s1_sel).next().is_some() || li.select(&s3_sel).next().is_some();
+            if has_stats {
+                return None;
+            }
+            let text = normalize_spaces(&li.text().collect::<String>());
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        });
+        let cover_url = item.select(&cover_sel).next().and_then(element_img_src);
         let track_preview_url = item.select(&preview_sel).next().and_then(|img| {
-            img.value()
-                .attr("src")
-                .map(str::to_string)
-                .filter(|src| !src.contains("defaultTrack"))
+            element_img_src(img).filter(|src| !src.contains("defaultTrack"))
         });
         routes.push(NormalizedRoute {
             id: format!("2bulu:{external_id}"),
@@ -411,13 +444,18 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
             external_id,
             title,
             distance,
-            elevation_gain,
+            elevation_gain: None,
             duration: None,
             difficulty: None,
             cover_url,
             track_preview_url,
             source_url,
             popularity,
+            location,
+            author,
+            published_at,
+            likes,
+            collections,
             favorited: false,
             visited: false,
             route_id: None,
@@ -440,12 +478,9 @@ fn parse_detail_html(html: &str, external_id: &str, source_url: &str) -> Result<
     let text = document.root_element().text().collect::<String>();
     let track_preview_url = document
         .select(&img_sel)
-        .filter_map(|img| img.value().attr("src").map(str::to_string))
+        .filter_map(element_img_src)
         .find(|src| src.contains("track") || src.contains("map") || src.contains("static"));
-    let cover_url = document
-        .select(&img_sel)
-        .filter_map(|img| img.value().attr("src").map(str::to_string))
-        .next();
+    let cover_url = document.select(&img_sel).find_map(element_img_src);
 
     Ok(NormalizedRoute {
         id: format!("2bulu:{external_id}"),
@@ -460,10 +495,68 @@ fn parse_detail_html(html: &str, external_id: &str, source_url: &str) -> Result<
         track_preview_url,
         source_url: source_url.into(),
         popularity: extract_popularity(&text),
+        location: None,
+        author: None,
+        published_at: None,
+        likes: None,
+        collections: None,
         favorited: false,
         visited: false,
         route_id: None,
     })
+}
+
+fn element_img_src(img: scraper::ElementRef<'_>) -> Option<String> {
+    ["data-src", "data-original", "src"]
+        .into_iter()
+        .find_map(|attr| img.value().attr(attr).map(str::to_string))
+        .filter(|src| !src.is_empty() && !src.starts_with("data:"))
+}
+
+fn normalize_spaces(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_author_meta(text: &str) -> (Option<String>, Option<String>) {
+    let text = text
+        .trim()
+        .trim_start_matches("by")
+        .trim_start_matches("By")
+        .trim();
+    let Some(re) = Regex::new(r"(\d{4}-\d{2}-\d{2})\s*$").ok() else {
+        return (non_empty(text), None);
+    };
+    if let Some(cap) = re.captures(text) {
+        let date = cap[1].to_string();
+        let author = text[..cap.get(0).unwrap().start()]
+            .trim()
+            .trim_end_matches('·')
+            .trim();
+        let published_at = if date == "1970-01-01" {
+            None
+        } else {
+            Some(date)
+        };
+        (non_empty(author), published_at)
+    } else {
+        (non_empty(text), None)
+    }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn extract_paren_count(text: &str) -> Option<i64> {
+    Regex::new(r"[（(](\d+)[）)]")
+        .ok()?
+        .captures(text)
+        .and_then(|c| c[1].parse().ok())
 }
 
 fn normalize_title(text: &str) -> String {
@@ -492,16 +585,24 @@ fn extract_downloads(text: &str) -> Option<i64> {
 }
 
 fn extract_elevation(text: &str) -> Option<f64> {
-    Regex::new(r"([\d.]+)\s*m")
-        .ok()?
-        .captures(text)
-        .and_then(|c| c[1].parse().ok())
-        .or_else(|| {
-            Regex::new(r"爬升[:：]?\s*([\d.]+)")
-                .ok()?
-                .captures(text)
-                .and_then(|c| c[1].parse().ok())
-        })
+    const PATTERNS: [&str; 5] = [
+        r"([\d.]+)\s*m\s*累计爬升",
+        r"([\d.]+)\s*m\s*累积爬升",
+        r"累计爬升[:：]?\s*([\d.]+)\s*m?",
+        r"累积爬升[:：]?\s*([\d.]+)\s*m?",
+        r"爬升[:：]?\s*([\d.]+)\s*m?",
+    ];
+    for pattern in PATTERNS {
+        if let Some(value) = Regex::new(pattern)
+            .ok()
+            .and_then(|re| re.captures(text).and_then(|c| c[1].parse().ok()))
+        {
+            if value > 0.0 {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 fn extract_duration(text: &str) -> Option<String> {
@@ -595,8 +696,13 @@ mod tests {
         );
         assert_eq!(routes[0].title, "【步行】西湖爱心线");
         assert_eq!(routes[0].distance, Some(20.93));
-        assert_eq!(routes[0].elevation_gain, Some(106.0));
+        assert_eq!(routes[0].elevation_gain, None);
         assert_eq!(routes[0].popularity, Some(27993));
+        assert_eq!(routes[0].location.as_deref(), Some("杭州 - 上城"));
+        assert_eq!(routes[0].author.as_deref(), Some("卡卡西"));
+        assert_eq!(routes[0].published_at.as_deref(), Some("2025-12-18"));
+        assert_eq!(routes[0].likes, Some(8199));
+        assert_eq!(routes[0].collections, Some(4764));
         assert!(routes[0].cover_url.as_ref().unwrap().contains("down-files.2bulu.com"));
         assert!(routes[0]
             .track_preview_url
@@ -633,6 +739,30 @@ mod tests {
     }
 
     #[test]
+    fn normalize_sort_type_keeps_supported_values() {
+        assert_eq!(normalize_sort_type("0"), "0");
+        assert_eq!(normalize_sort_type("2"), "2");
+        assert_eq!(normalize_sort_type("1"), "0");
+        assert_eq!(normalize_sort_type(""), "0");
+    }
+
+    #[test]
+    fn parse_author_meta_drops_unix_epoch() {
+        let (author, date) = parse_author_meta("by 叶一· 1970-01-01");
+        assert_eq!(author.as_deref(), Some("叶一"));
+        assert_eq!(date, None);
+        let (_, ok) = parse_author_meta("by 卡卡西· 2025-12-18");
+        assert_eq!(ok.as_deref(), Some("2025-12-18"));
+    }
+
+    #[test]
+    fn extract_elevation_prefers_cumulative_climb() {
+        let text = "07:47:12运动耗时 2.35 km/h运动均速 714 m最高海拔 1900 m累计爬升";
+        assert_eq!(extract_elevation(text), Some(1900.0));
+        assert_eq!(extract_elevation("距离 12.5 km 爬升 800m 用时 5 小时"), Some(800.0));
+    }
+
+    #[test]
     fn is_blocked_page_detects_waf() {
         assert!(is_blocked_page("<html><body>SafeLineChallenge</body></html>"));
         assert!(!is_blocked_page(SEARCH_HTML));
@@ -650,7 +780,7 @@ mod tests {
         let storage_root = std::env::var("MOUNTING_STORAGE_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign"));
-        let routes = TwoBuluProvider::search(&storage_root, "西湖", 1).await.unwrap();
+        let routes = TwoBuluProvider::search(&storage_root, "西湖", 1, "0").await.unwrap();
         assert!(!routes.0.is_empty(), "两步路搜索应返回结果");
     }
 }

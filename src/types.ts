@@ -26,6 +26,12 @@ export interface CityRef {
   name: string;
 }
 
+export interface DistrictRef {
+  code: string;
+  name: string;
+  center: [number, number];
+}
+
 export interface ProvinceRef {
   code: string;
   name: string;
@@ -72,6 +78,11 @@ export interface NormalizedRoute {
   track_preview_url: string | null;
   source_url: string;
   popularity: number | null;
+  location: string | null;
+  author: string | null;
+  published_at: string | null;
+  likes: number | null;
+  collections: number | null;
   favorited: boolean;
   visited: boolean;
   route_id: string | null;
@@ -121,6 +132,12 @@ export interface RouteRecord {
   cover_url: string | null;
   track_preview_url: string | null;
   source_url: string;
+  popularity: number | null;
+  location: string | null;
+  author: string | null;
+  published_at: string | null;
+  likes: number | null;
+  collections: number | null;
   favorited: boolean;
   visited: boolean;
   visited_at: string | null;
