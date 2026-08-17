@@ -20,3 +20,8 @@ Thumbs.db
 # Local config overrides
 .env
 .env.local
+
+# Sign automation local state
+sign/.cookies.json
+sign/.chrome-profile/
+sign/.chrome-profile-test/

@@ -1,2 +1,0 @@
-npm run tauri dev
-cargo run --bin route_provider_test -- 2bulu search 西湖
