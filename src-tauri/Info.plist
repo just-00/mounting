@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>用于定位当前地址并勾选所在省份作为推荐区域</string>
+  <key>NSLocationUsageDescription</key>
+  <string>用于定位当前地址并勾选所在省份作为推荐区域</string>
+  <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+  <string>用于定位当前地址并勾选所在省份作为推荐区域</string>
+</dict>
+</plist>

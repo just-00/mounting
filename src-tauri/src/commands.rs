@@ -6,9 +6,10 @@ use crate::models::{
     RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord, TwoBuluSessionStatus,
 };
 use crate::poi::{
-    fetch_city_center, fetch_city_districts, filter_primary_pois, maybe_start_prefetch,
-    median_poi_center, normalize_poi_cover, read_city_center_cache, read_city_districts_cache,
-    spawn_city_poi_fetch, spawn_prefetch, write_city_center_cache, write_city_districts_cache,
+    fetch_city_center, fetch_city_districts, filter_primary_pois, locate_province_from_amap,
+    maybe_start_prefetch, median_poi_center, normalize_poi_cover, read_city_center_cache,
+    read_city_districts_cache, spawn_city_poi_fetch, spawn_prefetch, write_city_center_cache,
+    write_city_districts_cache,
 };
 use crate::routes;
 use crate::state::AppState;
@@ -24,6 +25,14 @@ pub fn get_setup_status(state: State<'_, AppState>) -> Result<SetupStatus, Strin
             onboarding_complete: c.onboarding_complete,
             storage_root: c.storage_root.clone(),
         })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn default_storage_directory(app: AppHandle) -> Result<String, String> {
+    app.path()
+        .app_data_dir()
+        .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| e.to_string())
 }
 
@@ -72,6 +81,55 @@ pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppC
 #[tauri::command]
 pub fn get_regions(state: State<'_, AppState>) -> Result<RegionsData, String> {
     Ok(state.regions.data().clone())
+}
+
+#[derive(serde::Serialize)]
+pub struct DeviceLocation {
+    pub longitude: f64,
+    pub latitude: f64,
+}
+
+#[tauri::command]
+pub async fn get_device_location(app: AppHandle) -> Result<DeviceLocation, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (longitude, latitude) = crate::macos_location::request_location(&app).await?;
+        return Ok(DeviceLocation {
+            longitude,
+            latitude,
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("当前系统不支持原生定位".into())
+    }
+}
+
+#[tauri::command]
+pub async fn locate_current_province(
+    state: State<'_, AppState>,
+    amap_key: Option<String>,
+    longitude: Option<f64>,
+    latitude: Option<f64>,
+    raw_province: Option<String>,
+) -> Result<String, String> {
+    let provinces = state.regions.data().provinces.clone();
+    let raw = if let Some(raw) = raw_province.filter(|s| !s.trim().is_empty()) {
+        raw
+    } else {
+        let key = match amap_key.filter(|k| !k.trim().is_empty()) {
+            Some(key) => key,
+            None => state
+                .with_config(|c| c.amap_key.clone())
+                .map_err(|e| e.to_string())?,
+        };
+        locate_province_from_amap(&key, longitude, latitude)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    crate::regions::match_province_name(&provinces, &raw)
+        .ok_or_else(|| format!("未能匹配到推荐省份：{raw}"))
 }
 
 #[tauri::command]

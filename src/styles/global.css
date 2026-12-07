@@ -412,6 +412,12 @@ button {
   margin: 0 0 8px;
 }
 
+.daily-error {
+  color: #b00020;
+  margin: 8px auto 0;
+  max-width: 36em;
+}
+
 .sub-tabs {
   display: flex;
   gap: 8px;
@@ -440,10 +446,27 @@ button {
   margin-top: 0;
 }
 
+.onboarding-key-input {
+  width: 40em;
+  max-width: 100%;
+}
+
+.storage-path {
+  word-break: break-all;
+  margin: 12px 0 0;
+}
+
 .step-actions {
   display: flex;
   gap: 12px;
   margin-top: 20px;
+}
+
+.region-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .modal-backdrop {

@@ -6,31 +6,45 @@ import type { DailySpotResponse } from "../types";
 export function DailySpotPage() {
   const [data, setData] = useState<DailySpotResponse | null>(null);
   const [prefetchError, setPrefetchError] = useState<string | null>(null);
-  const [waitingSince, setWaitingSince] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const result = await api.getDailySpot();
     setData(result);
     if (result.status === "ready" && result.poi) {
-      setWaitingSince(null);
       setPrefetchError(null);
+      return;
+    }
+    if (result.status === "error" && result.message) {
+      setPrefetchError(result.message);
     }
   }, []);
+
+  const retry = async () => {
+    setPrefetchError(null);
+    try {
+      await api.startPoiPrefetch();
+      await load();
+    } catch (err) {
+      setPrefetchError(String(err));
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
 
     const bootstrap = async () => {
-      await load();
-      if (cancelled) return;
       try {
         await api.ensurePoiPrefetch();
       } catch (err) {
-        console.error(err);
+        if (!cancelled) setPrefetchError(String(err));
       }
+      if (cancelled) return;
+      await load();
     };
 
-    bootstrap().catch(console.error);
+    bootstrap().catch((err) => {
+      if (!cancelled) setPrefetchError(String(err));
+    });
 
     const unsubs: Array<() => void> = [];
     listen<{ cityCode?: string; count?: number; total?: number }>("poi-prefetch-progress", (event) => {
@@ -53,12 +67,16 @@ export function DailySpotPage() {
     };
   }, [load]);
 
+  const waiting =
+    !!data &&
+    data.status !== "error" &&
+    data.status !== "no_region" &&
+    !(data.status === "ready" && data.poi) &&
+    !prefetchError;
+
   useEffect(() => {
-    if (!data || (data.status === "ready" && data.poi)) {
+    if (!waiting) {
       return;
-    }
-    if (waitingSince === null) {
-      setWaitingSince(Date.now());
     }
 
     const timer = window.setInterval(() => {
@@ -66,28 +84,38 @@ export function DailySpotPage() {
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [data, load, waitingSince]);
+  }, [load, waiting]);
 
   if (!data) {
     return <div className="empty-state">加载中…</div>;
   }
 
-  if (data.status !== "ready" || !data.poi) {
-    const waitedSec =
-      waitingSince === null ? 0 : Math.max(0, Math.floor((Date.now() - waitingSince) / 1000));
+  if (data.status === "no_region") {
+    return (
+      <div className="daily-page empty-state">
+        <h2>{data.message || "请先在设置中选择推荐区域"}</h2>
+      </div>
+    );
+  }
 
+  const failure = prefetchError || (data.status === "error" ? data.message : null);
+  if (failure) {
+    return (
+      <div className="daily-page empty-state">
+        <h2>景点数据加载失败</h2>
+        <p className="daily-error">{failure}</p>
+        <button className="btn" onClick={retry} style={{ marginTop: 12 }}>
+          重试
+        </button>
+      </div>
+    );
+  }
+
+  if (data.status !== "ready" || !data.poi) {
     return (
       <div className="daily-page empty-state">
         <h2>{data.message || "正在加载景点数据…"}</h2>
         <p className="muted">正在拉取推荐区域的景点，拿到第一个就会展示</p>
-        {waitedSec > 0 && <p className="muted">已等待 {waitedSec} 秒</p>}
-        {prefetchError && (
-          <p style={{ color: "#b00020", marginTop: 12 }}>
-            拉取失败：{prefetchError}
-            <br />
-            请检查设置中的高德 API Key 是否正确。
-          </p>
-        )}
       </div>
     );
   }

@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::{DailySpotResponse, RecommendationConfig};
-use crate::poi::{filter_primary_pois, normalize_poi_cover};
+use crate::poi::{filter_primary_pois, is_prefetch_running, last_prefetch_error, normalize_poi_cover};
 use crate::regions::Regions;
 use anyhow::Result;
 use chrono::Local;
@@ -46,10 +46,24 @@ pub fn compute_daily_spot(
 
     let candidates = filter_primary_pois(db.get_pois_by_city_codes(&city_codes)?);
     if candidates.is_empty() {
+        if is_prefetch_running() {
+            return Ok(DailySpotResponse {
+                status: "loading".into(),
+                poi: None,
+                message: Some("正在加载景点数据…".into()),
+            });
+        }
+        if let Some(err) = last_prefetch_error() {
+            return Ok(DailySpotResponse {
+                status: "error".into(),
+                poi: None,
+                message: Some(err),
+            });
+        }
         return Ok(DailySpotResponse {
-            status: "loading".into(),
+            status: "error".into(),
             poi: None,
-            message: Some("正在加载景点数据…".into()),
+            message: Some("未能获取景点数据。请检查网络或高德 API Key 后重试。".into()),
         });
     }
 

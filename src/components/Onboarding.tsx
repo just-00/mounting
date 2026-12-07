@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { LocateProvinceButton } from "./LocateProvinceButton";
 import type { AppConfig, ProvinceRef } from "../types";
 
 interface Props {
@@ -9,20 +10,62 @@ interface Props {
 export function Onboarding({ onComplete }: Props) {
   const [step, setStep] = useState(1);
   const [storagePath, setStoragePath] = useState<string | null>(null);
+  const [defaultStoragePath, setDefaultStoragePath] = useState<string | null>(null);
   const [amapKey, setAmapKey] = useState("");
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [selectedProvinces, setSelectedProvinces] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [locateHint, setLocateHint] = useState("");
 
   useEffect(() => {
     api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
   }, []);
 
-  const pickStorage = async () => {
-    const path = await api.pickStorageDirectory();
-    if (!path) return;
-    setStoragePath(path);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .defaultStorageDirectory()
+      .then((path) => {
+        if (cancelled) return;
+        setDefaultStoragePath(path);
+        setStoragePath((current) => current ?? path);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const applyStorage = async (path: string) => {
     await api.initializeStorage(path);
+    setStoragePath(path);
+  };
+
+  const pickStorage = async () => {
+    try {
+      const path = await api.pickStorageDirectory();
+      if (!path) return;
+      setError("");
+      await applyStorage(path);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const goToStep2 = async () => {
+    if (!storagePath) {
+      setError("请先选择存储目录");
+      return;
+    }
+    try {
+      setError("");
+      await applyStorage(storagePath);
+      setStep(2);
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const toggleProvince = (name: string) => {
@@ -68,19 +111,24 @@ export function Onboarding({ onComplete }: Props) {
         <>
           <h3>步骤 1 / 4 · 选择存储目录</h3>
           <p className="muted">
-            应用会在该目录下创建 db、media、cache 子目录。请选择一个你有写入权限的位置。
+            应用会在该目录下创建 db、media、cache 子目录。默认使用系统为本应用分配的数据目录，也可选择其他位置。
           </p>
+          {storagePath && (
+            <p className="storage-path">
+              {defaultStoragePath && storagePath === defaultStoragePath
+                ? "默认目录："
+                : "已选择："}
+              {storagePath}
+            </p>
+          )}
           <div className="step-actions">
-            <button className="btn btn-primary" onClick={pickStorage}>
-              选择目录
+            <button className="btn" onClick={pickStorage}>
+              选择其他目录
             </button>
-            {storagePath && (
-              <button className="btn" onClick={() => setStep(2)}>
-                下一步
-              </button>
-            )}
+            <button className="btn btn-primary" onClick={goToStep2} disabled={!storagePath}>
+              下一步
+            </button>
           </div>
-          {storagePath && <p>已选择：{storagePath}</p>}
         </>
       )}
 
@@ -88,9 +136,10 @@ export function Onboarding({ onComplete }: Props) {
         <>
           <h3>步骤 2 / 4 · 高德 API Key</h3>
           <input
+            className="onboarding-key-input"
             value={amapKey}
             onChange={(e) => setAmapKey(e.target.value)}
-            placeholder="请输入 Web 服务 + JS API Key"
+            placeholder="请输入Web服务+JS API Key"
           />
           <div className="step-actions">
             <button className="btn" onClick={() => setStep(1)}>
@@ -106,6 +155,26 @@ export function Onboarding({ onComplete }: Props) {
       {step === 3 && (
         <>
           <h3>步骤 3 / 4 · 推荐区域</h3>
+          <p className="muted">
+            定位可选。Mac 需用打包后的 mounting.app 才会弹出系统定位权限；也可直接手动勾选省份。
+          </p>
+          <div className="region-toolbar">
+            <LocateProvinceButton
+              amapKey={amapKey}
+              onLocated={(province) => {
+                setError("");
+                setLocateHint(`已定位并选择${province}`);
+                setSelectedProvinces((prev) =>
+                  prev.includes(province) ? prev : [...prev, province],
+                );
+              }}
+              onError={(message) => {
+                setLocateHint("");
+                setError(message);
+              }}
+            />
+          </div>
+          {locateHint && <p className="muted">{locateHint}</p>}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {regions.map((p) => (
               <label key={p.code} className="tag">

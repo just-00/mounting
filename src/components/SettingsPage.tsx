@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { LocateProvinceButton } from "./LocateProvinceButton";
 import type { AppConfig, ProvinceRef, TwoBuluSessionStatus } from "../types";
 
 interface Props {
@@ -83,7 +84,7 @@ export function SettingsPage({ config, onSaved }: Props) {
       </div>
 
       <div className="field">
-        <label>高德 API Key（需同时开通 Web 服务 + JS API）</label>
+        <label>高德 API Key（需同时开通Web服务+JS API）</label>
         <input
           value={draft.amap_key}
           onChange={(e) => setDraft({ ...draft, amap_key: e.target.value })}
@@ -92,6 +93,25 @@ export function SettingsPage({ config, onSaved }: Props) {
 
       <div className="field">
         <label>推荐区域（省）</label>
+        <div className="region-toolbar">
+          <LocateProvinceButton
+            amapKey={draft.amap_key}
+            onLocated={(province) => {
+              setMessage(`已定位并选择${province}`);
+              setDraft((prev) => {
+                if (prev.recommendation.provinces.includes(province)) return prev;
+                return {
+                  ...prev,
+                  recommendation: {
+                    provinces: [...prev.recommendation.provinces, province],
+                    cities: { ...prev.recommendation.cities, [province]: ["全部"] },
+                  },
+                };
+              });
+            }}
+            onError={setMessage}
+          />
+        </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           {regions.map((p) => (
             <label key={p.code} className="tag" style={{ cursor: "pointer" }}>

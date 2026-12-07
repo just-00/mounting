@@ -10,6 +10,11 @@ pub mod regions;
 pub mod routes;
 pub mod state;
 
+mod location_plan;
+
+#[cfg(target_os = "macos")]
+mod macos_location;
+
 use state::AppState;
 use tauri::Manager;
 
@@ -29,11 +34,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_setup_status,
+            commands::default_storage_directory,
             commands::pick_storage_directory,
             commands::initialize_storage,
             commands::get_config,
             commands::save_config,
             commands::get_regions,
+            commands::locate_current_province,
+            commands::get_device_location,
             commands::get_pois_by_city,
             commands::get_city_center,
             commands::get_city_districts,

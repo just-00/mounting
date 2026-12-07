@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::task::JoinSet;
 
 static PREFETCH_RUNNING: AtomicBool = AtomicBool::new(false);
+static LAST_PREFETCH_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static CITY_FETCH_RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 const MAX_CONCURRENT_POI_REQUESTS: usize = 3;
@@ -191,18 +192,25 @@ async fn fetch_amap_page(
         page
     );
     eprintln!("[poi] request city={city_code} search_city={search_city} keyword={keyword} page={page}");
-    let body = client.get(&url).send().await?.text().await?;
+    let body = match client.get(&url).send().await {
+        Ok(resp) => resp
+            .text()
+            .await
+            .map_err(|err| anyhow::anyhow!("高德 POI 请求失败: 网络读取失败（{err}）"))?,
+        Err(err) if err.is_timeout() => anyhow::bail!("高德 POI 请求失败: 请求超时"),
+        Err(err) => anyhow::bail!("高德 POI 请求失败: 网络错误（{err}）"),
+    };
     let elapsed_ms = started.elapsed().as_millis();
     let resp: AmapPlaceResponse = serde_json::from_str(&body).map_err(|err| {
         eprintln!(
             "[poi] parse error city={city_code} keyword={keyword} page={page}: {err} ({elapsed_ms}ms)"
         );
-        err
+        anyhow::anyhow!("高德 POI 请求失败: 响应无法解析（{err}）")
     })?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
         eprintln!("[poi] api error city={city_code} keyword={keyword} info={info} ({elapsed_ms}ms)");
-        anyhow::bail!("高德 POI 请求失败: {info}");
+        anyhow::bail!("{}", describe_amap_error("高德 POI 请求", &info));
     }
     Ok(PageFetchResult {
         keyword: keyword.to_string(),
@@ -285,25 +293,27 @@ pub fn spawn_city_poi_fetch(app: AppHandle, city_code: String, rebuild: bool) ->
         }
         .await;
 
+        if let Err(err) = &result {
+            let message = err.to_string();
+            eprintln!("[poi] city failed code={city_code}: {err:#}");
+            set_prefetch_error(message.clone());
+            let _ = app.emit(
+                "poi-city-error",
+                serde_json::json!({ "cityCode": city_code, "error": message }),
+            );
+            let _ = app.emit("poi-prefetch-error", message);
+        }
+
         {
             let mut running = CITY_FETCH_RUNNING.lock().unwrap();
             running.remove(&city_code);
         }
 
-        match result {
-            Ok(total) => {
-                let _ = app.emit(
-                    "poi-city-done",
-                    serde_json::json!({ "cityCode": city_code, "total": total }),
-                );
-            }
-            Err(err) => {
-                eprintln!("[poi] city failed code={city_code}: {err:#}");
-                let _ = app.emit(
-                    "poi-city-error",
-                    serde_json::json!({ "cityCode": city_code, "error": err.to_string() }),
-                );
-            }
+        if let Ok(total) = result {
+            let _ = app.emit(
+                "poi-city-done",
+                serde_json::json!({ "cityCode": city_code, "total": total }),
+            );
         }
     });
 
@@ -328,6 +338,67 @@ pub async fn fetch_city_districts(amap_key: &str, city_code: &str) -> Result<Vec
     Ok(districts)
 }
 
+pub async fn locate_province_from_amap(
+    amap_key: &str,
+    longitude: Option<f64>,
+    latitude: Option<f64>,
+) -> Result<String> {
+    if amap_key.trim().is_empty() {
+        anyhow::bail!("高德 API Key 未配置");
+    }
+    if let (Some(lng), Some(lat)) = (longitude, latitude) {
+        return fetch_province_by_regeo(amap_key, lng, lat).await;
+    }
+    fetch_province_by_ip(amap_key).await
+}
+
+async fn fetch_province_by_regeo(amap_key: &str, longitude: f64, latitude: f64) -> Result<String> {
+    let client = Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
+    let url = format!(
+        "https://restapi.amap.com/v3/geocode/regeo?location={longitude},{latitude}&extensions=base&key={amap_key}"
+    );
+    let body = client.get(&url).send().await?.text().await?;
+    let resp: AmapRegeoResponse = serde_json::from_str(&body)?;
+    if resp.status != "1" {
+        let info = resp.info.unwrap_or_else(|| "unknown".into());
+        anyhow::bail!("{}", describe_amap_error("高德逆地理编码", &info));
+    }
+    let province = resp
+        .regeocode
+        .map(|r| r.address_component.province)
+        .unwrap_or_default();
+    if province.is_empty() {
+        anyhow::bail!("无法根据坐标识别省份");
+    }
+    Ok(province)
+}
+
+async fn fetch_province_by_ip(amap_key: &str) -> Result<String> {
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .build()?;
+    let key = urlencoding::encode(amap_key.trim());
+    let url = format!("https://restapi.amap.com/v3/ip?key={key}");
+    let body = client.get(&url).send().await?.text().await?;
+    let resp: AmapIpResponse = serde_json::from_str(&body)?;
+    if resp.status != "1" {
+        let info = resp.info.unwrap_or_else(|| "unknown".into());
+        if info == "INVALID_USER_KEY" {
+            anyhow::bail!(
+                "高德 IP 定位失败: Key 无效。请确认填写的是 Web 服务 Key，并在控制台开通「IP定位」。"
+            );
+        }
+        anyhow::bail!("{}", describe_amap_error("高德 IP 定位", &info));
+    }
+    if resp.province.is_empty() {
+        anyhow::bail!(
+            "无法识别当前省份。请关闭 VPN / iCloud 专用代理后重试，或手动勾选省份。"
+        );
+    }
+    Ok(resp.province)
+}
+
 async fn fetch_amap_districts(amap_key: &str, keywords: &str, subdistrict: u8) -> Result<Vec<AmapDistrict>> {
     if amap_key.is_empty() {
         anyhow::bail!("高德 API Key 未配置");
@@ -340,7 +411,7 @@ async fn fetch_amap_districts(amap_key: &str, keywords: &str, subdistrict: u8) -
     let resp: AmapDistrictResponse = serde_json::from_str(&body)?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
-        anyhow::bail!("高德行政区查询失败: {info}");
+        anyhow::bail!("{}", describe_amap_error("高德行政区查询", &info));
     }
     Ok(resp.districts.unwrap_or_default())
 }
@@ -732,17 +803,40 @@ pub fn needs_poi_prefetch(app: &AppHandle) -> Result<bool> {
 }
 
 pub fn maybe_start_prefetch(app: AppHandle) -> Result<bool> {
-    if !needs_poi_prefetch(&app)? {
-        eprintln!("[poi] prefetch skipped: cache already has POI data or onboarding incomplete");
-        return Ok(false);
+    match needs_poi_prefetch(&app) {
+        Ok(false) => {
+            eprintln!("[poi] prefetch skipped: cache already has POI data or onboarding incomplete");
+            Ok(false)
+        }
+        Ok(true) => {
+            let state = app.state::<crate::state::AppState>();
+            let recommendation = state.with_config(|c| c.recommendation.clone())?;
+            let city_codes = resolve_city_codes(&state.regions, &recommendation);
+            eprintln!("[poi] prefetch needed for {} cities", city_codes.len());
+            spawn_prefetch(app, city_codes);
+            Ok(true)
+        }
+        Err(err) => {
+            set_prefetch_error(err.to_string());
+            Err(err)
+        }
     }
+}
 
-    let state = app.state::<crate::state::AppState>();
-    let recommendation = state.with_config(|c| c.recommendation.clone())?;
-    let city_codes = resolve_city_codes(&state.regions, &recommendation);
-    eprintln!("[poi] prefetch needed for {} cities", city_codes.len());
-    spawn_prefetch(app, city_codes);
-    Ok(true)
+pub fn is_prefetch_running() -> bool {
+    PREFETCH_RUNNING.load(Ordering::SeqCst)
+}
+
+pub fn last_prefetch_error() -> Option<String> {
+    LAST_PREFETCH_ERROR.lock().unwrap().clone()
+}
+
+fn set_prefetch_error(message: String) {
+    *LAST_PREFETCH_ERROR.lock().unwrap() = Some(message);
+}
+
+fn clear_prefetch_error() {
+    *LAST_PREFETCH_ERROR.lock().unwrap() = None;
 }
 
 pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
@@ -751,10 +845,17 @@ pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
         return;
     }
 
+    clear_prefetch_error();
     eprintln!("[poi] prefetch spawn cities={}", city_codes.len());
     tauri::async_runtime::spawn(async move {
         let started = Instant::now();
         for (index, code) in city_codes.iter().enumerate() {
+            if let Some(err) = last_prefetch_error() {
+                if is_fatal_amap_error(&err) {
+                    eprintln!("[poi] prefetch aborted after fatal error: {err}");
+                    break;
+                }
+            }
             eprintln!("[poi] prefetch city {}/{} code={code}", index + 1, city_codes.len());
             spawn_city_poi_fetch(app.clone(), code.clone(), false);
             while CITY_FETCH_RUNNING.lock().unwrap().contains(code) {
@@ -767,8 +868,63 @@ pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
             started.elapsed().as_millis()
         );
         PREFETCH_RUNNING.store(false, Ordering::SeqCst);
+        if let Some(err) = last_prefetch_error() {
+            let _ = app.emit("poi-prefetch-error", err);
+        }
         let _ = app.emit("poi-prefetch-done", ());
     });
+}
+
+fn describe_amap_error(service: &str, info: &str) -> String {
+    format!("{service}失败: {}", amap_error_reason(info))
+}
+
+fn amap_error_reason(info: &str) -> String {
+    let raw = info.trim();
+    if raw.is_empty() {
+        return "未知错误".into();
+    }
+    let key = raw.to_ascii_uppercase().replace(' ', "_");
+    let hint = match key.as_str() {
+        "10003" | "10009" | "DAILY_QUERY_OVER_LIMIT" | "USER_DAILY_QUERY_OVER_LIMIT" => {
+            "今日调用量已超额"
+        }
+        "10004" | "ACCESS_TOO_FREQUENT" => "调用过于频繁，请稍后再试",
+        "10019" | "10020" | "10021" | "10026" | "10029" | "10044"
+        | "CUQPS_HAS_EXCEEDED_THE_LIMIT" | "CQPS_HAS_EXCEEDED_THE_LIMIT" => {
+            "调用频率超限，请稍后再试"
+        }
+        "10001" | "INVALID_USER_KEY" => "Key 无效，请确认填写的是 Web 服务 Key",
+        "10013" | "INSUFFICIENT_PRIVILEGES" => "Key 权限不足，请在控制台开通「Web 服务」",
+        "USER_KEY_RECYCLED" => "Key 已被回收",
+        "USER_OVERDUE" => "账号已欠费或过期",
+        "INVALID_USER_IP" => "当前 IP 不在白名单中",
+        "INVALID_USER_DOMAIN" => "当前域名不在白名单中",
+        "SERVICE_NOT_AVAILABLE" | "UNKNOWN_ERROR" => "高德服务暂不可用",
+        _ => return raw.to_string(),
+    };
+    format!("{hint}（{raw}）")
+}
+
+fn is_fatal_amap_error(message: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "DAILY_QUERY_OVER_LIMIT",
+        "USER_DAILY_QUERY_OVER_LIMIT",
+        "CUQPS_HAS_EXCEEDED_THE_LIMIT",
+        "CQPS_HAS_EXCEEDED_THE_LIMIT",
+        "ACCESS_TOO_FREQUENT",
+        "INVALID_USER_KEY",
+        "INSUFFICIENT_PRIVILEGES",
+        "USER_KEY_RECYCLED",
+        "USER_OVERDUE",
+        "今日调用量已超额",
+        "调用频率超限",
+        "调用过于频繁",
+        "Key 无效",
+        "权限不足",
+        "API Key 未配置",
+    ];
+    NEEDLES.iter().any(|needle| message.contains(needle))
 }
 
 #[derive(Debug, Deserialize)]
@@ -776,6 +932,33 @@ struct AmapDistrictResponse {
     status: String,
     info: Option<String>,
     districts: Option<Vec<AmapDistrict>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmapRegeoResponse {
+    status: String,
+    info: Option<String>,
+    regeocode: Option<AmapRegeocode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmapRegeocode {
+    #[serde(rename = "addressComponent")]
+    address_component: AmapAddressComponent,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmapAddressComponent {
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    province: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmapIpResponse {
+    status: String,
+    info: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    province: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -944,6 +1127,30 @@ mod tests {
     }
 
     #[test]
+    fn parse_regeo_and_ip_province() {
+        let regeo: AmapRegeoResponse = serde_json::from_str(
+            r#"{
+              "status": "1",
+              "regeocode": {
+                "addressComponent": { "province": "江苏省", "city": "南京市" }
+              }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(regeo.regeocode.unwrap().address_component.province, "江苏省");
+
+        let ip: AmapIpResponse = serde_json::from_str(
+            r#"{ "status": "1", "info": "OK", "province": "北京市", "city": "北京市" }"#,
+        )
+        .unwrap();
+        assert_eq!(ip.province, "北京市");
+
+        let ip_empty: AmapIpResponse =
+            serde_json::from_str(r#"{ "status": "1", "province": [] }"#).unwrap();
+        assert!(ip_empty.province.is_empty());
+    }
+
+    #[test]
     fn is_county_level_skips_city_and_street() {
         assert!(is_county_level("district", "东城区"));
         assert!(is_county_level("district", "克什克腾旗"));
@@ -1040,5 +1247,25 @@ mod tests {
     #[test]
     fn median_poi_center_empty() {
         assert_eq!(median_poi_center(&[]), None);
+    }
+
+    #[test]
+    fn amap_error_reason_explains_quota() {
+        assert!(amap_error_reason("USER_DAILY_QUERY_OVER_LIMIT").contains("超额"));
+        assert!(amap_error_reason("CUQPS_HAS_EXCEEDED_THE_LIMIT").contains("超限"));
+        assert!(describe_amap_error("高德 POI 请求", "DAILY_QUERY_OVER_LIMIT")
+            .contains("高德 POI 请求失败"));
+    }
+
+    #[test]
+    fn amap_error_reason_keeps_unknown_code() {
+        assert_eq!(amap_error_reason("SOME_NEW_CODE"), "SOME_NEW_CODE");
+    }
+
+    #[test]
+    fn quota_and_invalid_key_are_fatal() {
+        assert!(is_fatal_amap_error("高德 POI 请求失败: 今日调用量已超额（USER_DAILY_QUERY_OVER_LIMIT）"));
+        assert!(is_fatal_amap_error("高德 POI 请求失败: Key 无效，请确认填写的是 Web 服务 Key"));
+        assert!(!is_fatal_amap_error("未找到该城市的自然景点 POI"));
     }
 }

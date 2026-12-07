@@ -17,6 +17,7 @@ import type {
 
 export const api = {
   getSetupStatus: () => invoke<SetupStatus>("get_setup_status"),
+  defaultStorageDirectory: () => invoke<string>("default_storage_directory"),
   pickStorageDirectory: () => invoke<string | null>("pick_storage_directory"),
   initializeStorage: (path: string) => invoke<AppConfig>("initialize_storage", { path }),
   getConfig: () => invoke<AppConfig>("get_config"),
@@ -24,6 +25,14 @@ export const api = {
   completeOnboarding: (config: AppConfig) =>
     invoke<AppConfig>("complete_onboarding", { config }),
   getRegions: () => invoke<RegionsData>("get_regions"),
+  locateCurrentProvince: (
+    amapKey?: string,
+    longitude?: number,
+    latitude?: number,
+    rawProvince?: string,
+  ) => invoke<string>("locate_current_province", { amapKey, longitude, latitude, rawProvince }),
+  getDeviceLocation: () =>
+    invoke<{ longitude: number; latitude: number }>("get_device_location"),
   getPoisByCity: (cityCode: string) =>
     invoke<PoiRecord[]>("get_pois_by_city", { cityCode }),
   getCityCenter: (cityCode: string) =>
