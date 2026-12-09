@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:26:11.013550500+00:00",
+  "expires_at": "2026-09-01T14:26:11.013550500+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:9AGAox3boYTp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "9AGAox3boYTp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2026-02-0307:23:50",
+      "distance": 22.1,
+      "elevation_gain": 694.0,
+      "duration": "08:01:34",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=7ZEwcl9rxv%2B5DeRbbbb6mg%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-9AGAox3boYTp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "蕾616",
+      "published_at": "2026-02-03 07:23:50",
+      "likes": 1,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "17235666",
+    "activity_type": "【步行】",
+    "moving_duration": "08:01:34",
+    "avg_speed": "2.75 km/h",
+    "max_elevation": "320 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "22.1 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "08:01:34"
+      },
+      {
+        "label": "运动均速",
+        "value": "2.75 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "320 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "694 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "17235666"
+      },
+      {
+        "label": "作者",
+        "value": "蕾616"
+      },
+      {
+        "label": "赞",
+        "value": "1"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "南京老山国家森林公园管委会(南门)",
+        "distance": "0km",
+        "recorded_at": "2026-02-03 07:23:50",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "乡村精品旅游线路—老山线",
+        "distance": "22.1km",
+        "recorded_at": "2026-02-03 15:25:30",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

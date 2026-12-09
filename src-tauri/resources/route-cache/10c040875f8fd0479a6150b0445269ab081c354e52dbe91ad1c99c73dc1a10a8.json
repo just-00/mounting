@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:15:41.478522500+00:00",
+  "expires_at": "2026-09-01T15:15:41.478522500+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:N817aGcEe4np%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "N817aGcEe4np%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2025-02-1509:02跑步",
+      "distance": 9.36,
+      "elevation_gain": 148.0,
+      "duration": "00:47:57",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-N817aGcEe4np%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "品味🍂_LBL3047446",
+      "published_at": "2025-02-15 09:02:08",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "47712813",
+    "activity_type": "【步行】",
+    "moving_duration": "00:47:57",
+    "avg_speed": "11.72 km/h",
+    "max_elevation": "52 m",
+    "description": null,
+    "tags": [
+      "跑步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "9.36 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "00:47:57"
+      },
+      {
+        "label": "运动均速",
+        "value": "11.72 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "52 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "148 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "47712813"
+      },
+      {
+        "label": "作者",
+        "value": "品味🍂_LBL3047446"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "玄武湖景区十里长堤",
+        "distance": "0km",
+        "recorded_at": "2025-02-15 09:02:08",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京大牌档(金陵style店)",
+        "distance": "9.36km",
+        "recorded_at": "2025-02-15 09:50:32",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

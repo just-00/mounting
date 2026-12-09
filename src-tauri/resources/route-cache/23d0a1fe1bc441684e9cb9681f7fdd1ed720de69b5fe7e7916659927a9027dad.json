@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-12-09T12:32:43.859093500+00:00",
+  "expires_at": "2026-12-24T12:32:43.859093500+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:fh92vBrTrDTp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "fh92vBrTrDTp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-05-1606:35苏州昆山市",
+        "distance": 138.84,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=vlTkJ4e5qgXMHH8IJVHl3Q%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=HU2Q4wqLX6xvEYOQ%2F3XgUg%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-fh92vBrTrDTp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "zs_5425106",
+        "published_at": "2023-05-16",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "fetched_at": "2026-12-09T08:17:40.701875800+00:00",
+  "expires_at": "2026-12-24T08:17:40.701875800+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:6zuP0cMUmnbp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "6zuP0cMUmnbp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2025-12-2607:46:24",
+        "distance": 0.32,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=%2Fs3vptXpdwRxYYYd%2FBNNRA%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=N1myOyX47MuWPWf9crQgjQ%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-6zuP0cMUmnbp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "zs_6wybtx4",
+        "published_at": "2025-12-26",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:xcc5zrN7Xms%253D",
+        "provider": "2bulu",
+        "external_id": "xcc5zrN7Xms%253D",
+        "title": "【步行】2018-10-2410:16陆杨郊野公园",
+        "distance": 1.27,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=UzT1RyRIoI0%2B8ygHSikCNg%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=N1myOyX47MuWPWf9crQgjQ%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-xcc5zrN7Xms%253D.htm",
+        "popularity": 6,
+        "location": "苏州 - 昆山",
+        "author": "介個名字有人用不",
+        "published_at": "2018-10-24",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 2,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:24:31.941784200+00:00",
+  "expires_at": "2026-09-01T14:24:31.941784200+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:mbIKAun4xG3p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "mbIKAun4xG3p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2026-05-0613:46:55",
+      "distance": 5.16,
+      "elevation_gain": 226.0,
+      "duration": "06:55:39",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=n5ZcKxx%2BeZCy3muDrA%2F5fQ%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-mbIKAun4xG3p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "玉米小排骨",
+      "published_at": "2026-05-06 13:46:56",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "22136660",
+    "activity_type": "【步行】",
+    "moving_duration": "06:55:39",
+    "avg_speed": "0.75 km/h",
+    "max_elevation": "175 m",
+    "description": null,
+    "tags": [
+      "爬山"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "5.16 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "06:55:39"
+      },
+      {
+        "label": "运动均速",
+        "value": "0.75 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "175 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "226 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "22136660"
+      },
+      {
+        "label": "作者",
+        "value": "玉米小排骨"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "丰巢",
+        "distance": "0km",
+        "recorded_at": "2026-05-06 13:46:56",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京市幕燕滨江风貌区",
+        "distance": "5.16km",
+        "recorded_at": "2026-05-06 21:23:09",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:24:58.918663600+00:00",
+  "expires_at": "2026-09-01T14:24:58.918663600+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:khmmFDhdCL%252Fp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "khmmFDhdCL%252Fp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2026-03-2909:12南京浦口区",
+      "distance": 10.11,
+      "elevation_gain": 259.0,
+      "duration": "03:34:13",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=lG9wzFL3Babv4IyQCiCsLA%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-khmmFDhdCL%252Fp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "大哥喝白开",
+      "published_at": "2026-03-29 09:12:45",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "39500448",
+    "activity_type": "【步行】",
+    "moving_duration": "03:34:13",
+    "avg_speed": "2.83 km/h",
+    "max_elevation": "283 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "10.11 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "03:34:13"
+      },
+      {
+        "label": "运动均速",
+        "value": "2.83 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "283 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "259 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "39500448"
+      },
+      {
+        "label": "作者",
+        "value": "大哥喝白开"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "南京老山国家森林公园黄山岭路停车场",
+        "distance": "0km",
+        "recorded_at": "2026-03-29 09:12:45",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京老山国家森林公园管委会",
+        "distance": "10.11km",
+        "recorded_at": "2026-03-29 13:01:34",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

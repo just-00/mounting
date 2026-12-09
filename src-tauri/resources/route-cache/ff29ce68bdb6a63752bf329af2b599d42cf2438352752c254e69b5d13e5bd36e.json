@@ -1,0 +1,92 @@
+{
+  "fetched_at": "2026-08-17T14:34:31.625333+00:00",
+  "expires_at": "2026-09-01T14:34:31.625333+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:MPqc8d9Gxh3p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "MPqc8d9Gxh3p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】南京红山森林动物园",
+      "distance": 5.75,
+      "elevation_gain": 161.0,
+      "duration": "02:54:25",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=v5wD0w3OezutCyiHb%2B0U6g%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-MPqc8d9Gxh3p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "浪迹天涯",
+      "published_at": "2025-05-09 10:01:00",
+      "likes": 3,
+      "collections": 1,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "34306457",
+    "activity_type": "【步行】",
+    "moving_duration": "02:54:25",
+    "avg_speed": "1.98 km/h",
+    "max_elevation": "84 m",
+    "description": "逛山上动物园",
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "5.75 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "02:54:25"
+      },
+      {
+        "label": "运动均速",
+        "value": "1.98 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "84 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "161 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "34306457"
+      },
+      {
+        "label": "作者",
+        "value": "浪迹天涯"
+      },
+      {
+        "label": "赞",
+        "value": "3"
+      },
+      {
+        "label": "收藏",
+        "value": "1"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "马术学习",
+        "distance": "0km",
+        "recorded_at": "2025-05-09 10:01:00",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "红山森林动物园(北门)",
+        "distance": "5.75km",
+        "recorded_at": "2025-05-09 13:39:11",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

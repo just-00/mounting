@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:24:52.190533+00:00",
+  "expires_at": "2026-09-01T14:24:52.190533+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:JpeRegBDzxzp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "JpeRegBDzxzp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】南京老山西线",
+      "distance": 14.86,
+      "elevation_gain": 1043.0,
+      "duration": "06:57:37",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=Zn0alsLfcxxtqFGjbLIvDg%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-JpeRegBDzxzp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "一只Tom",
+      "published_at": "2026-03-14 09:00:01",
+      "likes": 66,
+      "collections": 27,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "33448167",
+    "activity_type": "【步行】",
+    "moving_duration": "06:57:37",
+    "avg_speed": "2.13 km/h",
+    "max_elevation": "440 m",
+    "description": null,
+    "tags": [
+      "爬山"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "14.86 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "06:57:37"
+      },
+      {
+        "label": "运动均速",
+        "value": "2.13 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "440 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "1043 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "33448167"
+      },
+      {
+        "label": "作者",
+        "value": "一只Tom"
+      },
+      {
+        "label": "赞",
+        "value": "66"
+      },
+      {
+        "label": "收藏",
+        "value": "27"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "云幽谷旅游区管委会",
+        "distance": "0km",
+        "recorded_at": "2026-03-14 09:00:01",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京老山国家森林公园西门停车场",
+        "distance": "14.86km",
+        "recorded_at": "2026-03-14 15:57:41",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

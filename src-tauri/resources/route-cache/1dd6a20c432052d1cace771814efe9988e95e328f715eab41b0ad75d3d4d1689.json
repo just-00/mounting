@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:48:17.210576400+00:00",
+  "expires_at": "2026-09-01T15:48:17.210576400+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:%252FiB3EXf8CQXp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "%252FiB3EXf8CQXp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2025-11-0815:41苏州姑苏区",
+      "distance": 2.46,
+      "elevation_gain": 48.0,
+      "duration": "01:01:02",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-%252FiB3EXf8CQXp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "寒江落",
+      "published_at": "2025-11-08 15:41:03",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "42060124",
+    "activity_type": "【步行】",
+    "moving_duration": "01:01:02",
+    "avg_speed": "2.41 km/h",
+    "max_elevation": "25 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "2.46 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:01:02"
+      },
+      {
+        "label": "运动均速",
+        "value": "2.41 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "25 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "48 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "42060124"
+      },
+      {
+        "label": "作者",
+        "value": "寒江落"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "9"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "苏州市桂花公园(北1门)",
+        "distance": "0km",
+        "recorded_at": "2025-11-08 15:41:03",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "桂花林",
+        "distance": "2.46km",
+        "recorded_at": "2025-11-08 16:42:09",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

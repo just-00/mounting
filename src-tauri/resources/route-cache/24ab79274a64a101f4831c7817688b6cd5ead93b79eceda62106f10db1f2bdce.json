@@ -1,0 +1,80 @@
+{
+  "fetched_at": "2026-12-09T11:04:00.044058400+00:00",
+  "expires_at": "2026-12-24T11:04:00.044058400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:Ib1JAvvP%252BqXp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "Ib1JAvvP%252BqXp%252FR2KBg5Tzw%253D%253D",
+        "title": "【驾车】2026-02-0103:46:48",
+        "distance": 188.7,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=oTb1VHmrSpCtvGbRYtnYnA%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-Ib1JAvvP%252BqXp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "Eric贺红波",
+        "published_at": "2026-02-01",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:iF1aN%252F7231zp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "iF1aN%252F7231zp%252FR2KBg5Tzw%253D%253D",
+        "title": "【驾车】2026-03-0808:56:19",
+        "distance": 141.79,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=%2B872tqZVXOyaXNMGs8VIIw%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-iF1aN%252F7231zp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "晚睡早起i",
+        "published_at": "2026-03-08",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:c22q8YSrcwfp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "c22q8YSrcwfp%252FR2KBg5Tzw%253D%253D",
+        "title": "【驾车】2024-06-1908:35苏州到芜湖",
+        "distance": 460.96,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=C%2BHQJ1%2BSl7rCURKe6CPTTw%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-c22q8YSrcwfp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "LG",
+        "published_at": "2024-06-19",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 3,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

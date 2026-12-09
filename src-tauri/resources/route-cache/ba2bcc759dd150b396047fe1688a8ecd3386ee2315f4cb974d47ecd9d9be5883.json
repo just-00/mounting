@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-08-17T15:22:53.057819400+00:00",
+  "expires_at": "2026-09-01T15:22:53.057819400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:CYneEVNoWxXp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "CYneEVNoWxXp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2024-05-12高友玑家族墓",
+        "distance": 3.63,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=sFyTI24fymzd3lRnuEg4aw%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=Kw2xtyglZ3LATgT5FlMscQ%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-CYneEVNoWxXp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 5,
+        "location": "温州 - 乐清",
+        "author": "LBL_5002800",
+        "published_at": "2024-05-12",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

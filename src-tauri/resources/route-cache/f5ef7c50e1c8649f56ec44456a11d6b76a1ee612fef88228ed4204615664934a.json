@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:24:44.433789900+00:00",
+  "expires_at": "2026-09-01T14:24:44.433789900+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:vzEtmHfYw8vp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "vzEtmHfYw8vp%252FR2KBg5Tzw%253D%253D",
+      "title": "【驾车】2025-11-2215:12南京栖霞区到浦口区",
+      "distance": 44.25,
+      "elevation_gain": 225.0,
+      "duration": "01:08:41",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=3x3B9tWsFOqZSq6S9OmW2g%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-vzEtmHfYw8vp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "筑梦天下_2025",
+      "published_at": "2025-11-22 15:12:30",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "40803684",
+    "activity_type": "【驾车】",
+    "moving_duration": "01:08:41",
+    "avg_speed": "38.66 km/h",
+    "max_elevation": "58 m",
+    "description": null,
+    "tags": [
+      "驾车"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "44.25 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:08:41"
+      },
+      {
+        "label": "运动均速",
+        "value": "38.66 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "58 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "225 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "40803684"
+      },
+      {
+        "label": "作者",
+        "value": "筑梦天下_2025"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "幕燕滨江风貌区-观音阁",
+        "distance": "0km",
+        "recorded_at": "2025-11-22 15:12:30",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京市浦口区",
+        "distance": "44.25km",
+        "recorded_at": "2025-11-22 16:21:15",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

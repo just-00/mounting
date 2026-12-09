@@ -1,0 +1,94 @@
+{
+  "fetched_at": "2026-08-17T14:41:00.883562400+00:00",
+  "expires_at": "2026-09-01T14:41:00.883562400+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:%252BPbhofcVlMbp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "%252BPbhofcVlMbp%252FR2KBg5Tzw%253D%253D",
+      "title": "【其他】2025-08-2508:25南京建邺区",
+      "distance": 24.16,
+      "elevation_gain": 7.0,
+      "duration": "01:18:25",
+      "difficulty": null,
+      "cover_url": "/images/event/default_head.png",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-%252BPbhofcVlMbp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "扬光520",
+      "published_at": "2025-08-25 08:25:08",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "29871943",
+    "activity_type": "【其他】",
+    "moving_duration": "01:18:25",
+    "avg_speed": "18.49 km/h",
+    "max_elevation": "18 m",
+    "description": null,
+    "tags": [],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "24.16 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:18:25"
+      },
+      {
+        "label": "运动均速",
+        "value": "18.49 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "18 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "7 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "29871943"
+      },
+      {
+        "label": "作者",
+        "value": "扬光520"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "归鸿堂",
+        "distance": "0km",
+        "recorded_at": "2025-08-25 08:25:08",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "保利·二十四院",
+        "distance": "24.16km",
+        "recorded_at": "2025-08-25 09:43:58",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

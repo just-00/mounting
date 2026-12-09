@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:48:20.800209300+00:00",
+  "expires_at": "2026-09-01T15:48:20.800209300+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:HZB4PAwaaI7p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "HZB4PAwaaI7p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2024-10-0214:34苏州姑苏区",
+      "distance": 0.73,
+      "elevation_gain": 0.0,
+      "duration": "02:03:14",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-HZB4PAwaaI7p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "JerryZHY_LBL6387901",
+      "published_at": "2024-10-02 14:34:50",
+      "likes": 0,
+      "collections": 1,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "52006551",
+    "activity_type": "【步行】",
+    "moving_duration": "02:03:14",
+    "avg_speed": "0.36 km/h",
+    "max_elevation": "17 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "0.73 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "02:03:14"
+      },
+      {
+        "label": "运动均速",
+        "value": "0.36 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "17 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "0 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "52006551"
+      },
+      {
+        "label": "作者",
+        "value": "JerryZHY_LBL6387901"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "1"
+      },
+      {
+        "label": "标注点",
+        "value": "50"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "桂花林",
+        "distance": "0km",
+        "recorded_at": "2024-10-02 14:34:50",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "苏州市桂花公园(北1门)",
+        "distance": "0.73km",
+        "recorded_at": "2024-10-02 16:38:13",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

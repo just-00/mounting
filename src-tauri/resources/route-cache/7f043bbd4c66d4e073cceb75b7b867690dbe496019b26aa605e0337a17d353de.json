@@ -1,0 +1,65 @@
+{
+  "fetched_at": "2026-08-17T10:55:48.533295100+00:00",
+  "expires_at": "2026-09-01T10:55:48.533295100+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:FrUdhKSthujp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "FrUdhKSthujp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】20230527飞奔兔兔",
+        "distance": 27.77,
+        "elevation_gain": 40.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=vLFFBPc%2BZzWkpq2%2F3l9F8Q%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=U74M7ELdyLY2lB6fu08G4Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-FrUdhKSthujp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 15,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:MUtwqOBhS1vp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "MUtwqOBhS1vp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-05-2707:25飞奔兔兔",
+        "distance": 27.47,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=nJtWoJZnU%2BAuVQyIQee7rQ%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-MUtwqOBhS1vp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 4,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:YaFBWCxy86A%253D",
+        "provider": "2bulu",
+        "external_id": "YaFBWCxy86A%253D",
+        "title": "【步行】徒步2015-09-2412:34",
+        "distance": 3.85,
+        "elevation_gain": 4.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=T1bCeh55b1utCyiHb%2B0U6g%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=gaHJvQcHbw0EZB0x52pe3Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-YaFBWCxy86A%253D.htm",
+        "popularity": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

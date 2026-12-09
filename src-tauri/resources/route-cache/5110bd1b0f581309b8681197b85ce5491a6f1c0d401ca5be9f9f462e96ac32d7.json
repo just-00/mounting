@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:53:07.907549300+00:00",
+  "expires_at": "2026-09-01T14:53:07.907549300+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:BmwdmWGwl63p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "BmwdmWGwl63p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2026-03-1414:54南京鼓楼区",
+      "distance": 6.25,
+      "elevation_gain": 247.0,
+      "duration": "03:02:33",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=ghdDzmp%2Fkp36IXeUUvd66Q%3D%3D%0A",
+      "track_preview_url": "/images/track/screen.png",
+      "source_url": "https://www.2bulu.com/track/t-BmwdmWGwl63p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "傲骨_LBL4747418",
+      "published_at": "2026-03-14 14:54:37",
+      "likes": 1,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "14109604",
+    "activity_type": "【步行】",
+    "moving_duration": "03:02:33",
+    "avg_speed": "2.05 km/h",
+    "max_elevation": "175 m",
+    "description": null,
+    "tags": [
+      "跑步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "6.25 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "03:02:33"
+      },
+      {
+        "label": "运动均速",
+        "value": "2.05 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "175 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "247 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "14109604"
+      },
+      {
+        "label": "作者",
+        "value": "傲骨_LBL4747418"
+      },
+      {
+        "label": "赞",
+        "value": "1"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "27"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "五塘广场地铁站2号口",
+        "distance": "0km",
+        "recorded_at": "2026-03-14 14:54:37",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京幕燕滨江风貌区",
+        "distance": "6.25km",
+        "recorded_at": "2026-03-14 17:57:14",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

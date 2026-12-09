@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:16:19.130685300+00:00",
+  "expires_at": "2026-09-01T15:16:19.130685300+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:HL6g4lq6iVHp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "HL6g4lq6iVHp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2025-07-2204:52南京玄武区",
+      "distance": 13.15,
+      "elevation_gain": 154.0,
+      "duration": "01:41:28",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-HL6g4lq6iVHp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "杠夯",
+      "published_at": "2025-07-22 04:52:58",
+      "likes": 2,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "21085107",
+    "activity_type": "【步行】",
+    "moving_duration": "01:41:28",
+    "avg_speed": "7.78 km/h",
+    "max_elevation": "55 m",
+    "description": null,
+    "tags": [
+      "跑步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "13.15 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:41:28"
+      },
+      {
+        "label": "运动均速",
+        "value": "7.78 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "55 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "154 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "21085107"
+      },
+      {
+        "label": "作者",
+        "value": "杠夯"
+      },
+      {
+        "label": "赞",
+        "value": "2"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "玄武湖景区十里长堤",
+        "distance": "0km",
+        "recorded_at": "2025-07-22 04:52:58",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京亚士乐体育",
+        "distance": "13.15km",
+        "recorded_at": "2025-07-22 06:34:32",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

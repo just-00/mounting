@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:24:40.780304600+00:00",
+  "expires_at": "2026-09-01T14:24:40.780304600+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:ZSNJbmNuHOnp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "ZSNJbmNuHOnp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】南京幕府山攀岩绳",
+      "distance": 5.62,
+      "elevation_gain": 102.0,
+      "duration": "03:22:41",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=UPjS37sKO7OtCyiHb%2B0U6g%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-ZSNJbmNuHOnp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "树仁",
+      "published_at": "2026-07-04 09:27:37",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "42991545",
+    "activity_type": "【步行】",
+    "moving_duration": "03:22:41",
+    "avg_speed": "1.66 km/h",
+    "max_elevation": "39 m",
+    "description": null,
+    "tags": [
+      "爬山"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "5.62 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "03:22:41"
+      },
+      {
+        "label": "运动均速",
+        "value": "1.66 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "39 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "102 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "42991545"
+      },
+      {
+        "label": "作者",
+        "value": "树仁"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "南京市幕燕滨江风貌区",
+        "distance": "0km",
+        "recorded_at": "2026-07-04 09:27:37",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "上元门站２号口",
+        "distance": "5.62km",
+        "recorded_at": "2026-07-04 16:26:59",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

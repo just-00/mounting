@@ -1,0 +1,31 @@
+{
+  "fetched_at": "2026-08-17T10:22:30.382702200+00:00",
+  "expires_at": "2026-09-01T10:22:30.382702200+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:S%252Bke7tUy7pfp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "S%252Bke7tUy7pfp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】北京足迹7漫步北京中轴线二中国公路零公里标志故宫",
+        "distance": 14.34,
+        "elevation_gain": 151.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=ApnS9IvuNSqrA81JayPLDw%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=wDCazD4%2BU%2BjZVlLHvtGQ6Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-S%252Bke7tUy7pfp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 12,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

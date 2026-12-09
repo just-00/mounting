@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:15:36.568212900+00:00",
+  "expires_at": "2026-09-01T15:15:36.568212900+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:GJzcAglXOn3p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "GJzcAglXOn3p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2025-04-0319:35:09",
+      "distance": 7.47,
+      "elevation_gain": 77.0,
+      "duration": "01:43:35",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-GJzcAglXOn3p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "王老吉_LBL5276774",
+      "published_at": "2025-04-03 19:35:10",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "36886944",
+    "activity_type": "【步行】",
+    "moving_duration": "01:43:35",
+    "avg_speed": "4.33 km/h",
+    "max_elevation": "27 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "7.47 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:43:35"
+      },
+      {
+        "label": "运动均速",
+        "value": "4.33 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "27 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "77 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "36886944"
+      },
+      {
+        "label": "作者",
+        "value": "王老吉_LBL5276774"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "玄武湖景区十里长堤",
+        "distance": "0km",
+        "recorded_at": "2025-04-03 19:35:10",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "南京依美界皮肤管理有限公司",
+        "distance": "7.47km",
+        "recorded_at": "2025-04-03 21:37:49",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

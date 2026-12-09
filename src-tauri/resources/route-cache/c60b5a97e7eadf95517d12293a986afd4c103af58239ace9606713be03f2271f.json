@@ -1,0 +1,80 @@
+{
+  "fetched_at": "2026-08-17T12:51:50.951908600+00:00",
+  "expires_at": "2026-09-01T12:51:50.951908600+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:EAqBzaUn%252Fi%252Fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "EAqBzaUn%252Fi%252Fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【骑行】2025-09-2008:02南京浦口区",
+        "distance": 34.22,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=zg2%2FoLGm0pc8GzGtkW4yHA%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-EAqBzaUn%252Fi%252Fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "南京 - 浦口",
+        "author": "坚持不懈的兔",
+        "published_at": "2025-09-20",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:q%252F6gWLet6Cvp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "q%252F6gWLet6Cvp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2024-11-1110:00爬山老山西线",
+        "distance": 16.03,
+        "elevation_gain": 2.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=axO6qLfTpqVuFgtR83wa4g%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=axO6qLfTpqVi0PPJlB6Rpg%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-q%252F6gWLet6Cvp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "南京 - 浦口",
+        "author": "身随步履",
+        "published_at": "2024-11-11",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:jzicKhQsirLp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "jzicKhQsirLp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-06-1514:48南京浦口区",
+        "distance": 0.69,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=Qk7rvpOOlL38OmXZXNSoyA%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-jzicKhQsirLp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "南京 - 浦口",
+        "author": "人间至味是清欢的清欢",
+        "published_at": "2023-06-15",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 3,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

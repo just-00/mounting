@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-12-09T09:45:57.051100700+00:00",
+  "expires_at": "2026-12-24T09:45:57.051100700+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:RuEIKH1DW4Tp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "RuEIKH1DW4Tp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2025-06-0912:51:53",
+        "distance": 69.2,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=h3tZVEBmN5BgtalC%2B206Uw%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-RuEIKH1DW4Tp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 昆山",
+        "author": "不寻11",
+        "published_at": "2025-06-09",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

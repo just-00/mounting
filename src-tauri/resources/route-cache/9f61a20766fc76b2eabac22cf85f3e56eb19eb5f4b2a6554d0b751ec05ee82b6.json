@@ -1,0 +1,48 @@
+{
+  "fetched_at": "2026-08-17T09:52:43.912054400+00:00",
+  "expires_at": "2026-09-01T09:52:43.912054400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:Ak7KLoLQesLp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "Ak7KLoLQesLp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】熊耳山国家地质公园",
+        "distance": 2.27,
+        "elevation_gain": 24.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=Pco2tLU4qt%2F8OmXZXNSoyA%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=VCpnL5zDBKEl6ee0I8Tj%2Bw%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-Ak7KLoLQesLp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:X%252B6Qzctz6Ozp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "X%252B6Qzctz6Ozp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-02-15熊耳山国家地质公园",
+        "distance": 3.33,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=M8hYLAcJY2m4evAPmF033w%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-X%252B6Qzctz6Ozp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

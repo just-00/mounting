@@ -1,0 +1,58 @@
+{
+  "fetched_at": "2026-11-26T06:54:08.527056400+00:00",
+  "expires_at": "2026-12-11T06:54:08.527056400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:CC5uYNm%252F73rp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "CC5uYNm%252F73rp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2026-04-0511:07:44",
+        "distance": 65.22,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=3JqV5qh7ZgqE9F8R2Er13Q%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=lh6vcZLXL%2FpcWYfMKjtp3A%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-CC5uYNm%252F73rp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "桂林 - 秀峰",
+        "author": "🐾六🐾",
+        "published_at": "2026-04-05",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:p3BMpC6kMa3p%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "p3BMpC6kMa3p%252FR2KBg5Tzw%253D%253D",
+        "title": "【骑行】2020-03-0217:19丽水缙云县",
+        "distance": 1.34,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=DejvbVUHmLjvQEvky%2BHjsQ%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=lh6vcZLXL%2FpcWYfMKjtp3A%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-p3BMpC6kMa3p%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 3,
+        "location": "丽水 - 缙云",
+        "author": "zs_5781250",
+        "published_at": "2020-03-02",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 2,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-08-17T12:51:26.741783900+00:00",
+  "expires_at": "2026-09-01T12:51:26.741783900+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2020-09-1905:00南京老山50公里越野赛zhang100",
+        "distance": 49.72,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=PcRgHfv52ZqrA81JayPLDw%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 23,
+        "location": "南京 - 浦口",
+        "author": "张一百",
+        "published_at": "2020-09-19",
+        "likes": 0,
+        "collections": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

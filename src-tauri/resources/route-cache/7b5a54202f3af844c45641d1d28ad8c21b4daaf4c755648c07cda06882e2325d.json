@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-11-26T13:05:58.146312300+00:00",
+  "expires_at": "2026-12-11T13:05:58.146312300+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:uGbCMvph5APp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "uGbCMvph5APp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】阳澄湖美人腿半马路线",
+        "distance": 21.09,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=VVjob4lwbV3NQlYTM74GFw%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-uGbCMvph5APp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 3,
+        "location": "苏州 - 相城",
+        "author": "大霍霍",
+        "published_at": "2026-04-05",
+        "likes": 8,
+        "collections": 3,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

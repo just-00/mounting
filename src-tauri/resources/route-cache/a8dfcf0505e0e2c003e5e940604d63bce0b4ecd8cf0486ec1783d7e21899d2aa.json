@@ -1,0 +1,80 @@
+{
+  "fetched_at": "2026-11-27T10:13:33.627692800+00:00",
+  "expires_at": "2026-12-12T10:13:33.627692800+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:HvxJ0enStc%252Fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "HvxJ0enStc%252Fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-04-2206:39青田鹤城、鲍坦、山头、官洞、铁耙山、小石门、山根",
+        "distance": 23.29,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=But%2FtA3h9%2FuaXNMGs8VIIw%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=SxvNTgqHuZNbbanxYP1t0Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-HvxJ0enStc%252Fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 4,
+        "location": "丽水 - 青田",
+        "author": "萍踪浪影",
+        "published_at": "2023-04-22",
+        "likes": 1,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:3qWZ1TLggF%252Fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "3qWZ1TLggF%252Fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2021-02-0216:07:16青田县温溪镇徒步青田小石门景这",
+        "distance": 6.06,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=X8MK8Tgwpv%2FcaTuL3gbLJA%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=SxvNTgqHuZNbbanxYP1t0Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-3qWZ1TLggF%252Fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 16,
+        "location": "丽水 - 青田",
+        "author": "探寻山川秘境",
+        "published_at": "2021-02-02",
+        "likes": 36,
+        "collections": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:ZvBeE%252Fw8BIQ%253D",
+        "provider": "2bulu",
+        "external_id": "ZvBeE%252Fw8BIQ%253D",
+        "title": "【步行】青田小石门",
+        "distance": 5.94,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=r0YMK1fQJvGtCyiHb%2B0U6g%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=SxvNTgqHuZNbbanxYP1t0Q%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-ZvBeE%252Fw8BIQ%253D.htm",
+        "popularity": 15,
+        "location": "丽水 - 青田",
+        "author": "花心小宝宝。",
+        "published_at": "2012-03-10",
+        "likes": 1,
+        "collections": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 3,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

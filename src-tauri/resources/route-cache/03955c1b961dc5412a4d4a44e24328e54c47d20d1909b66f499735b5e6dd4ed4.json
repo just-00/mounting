@@ -1,0 +1,13 @@
+{
+  "fetched_at": "2026-12-09T13:53:14.383385+00:00",
+  "expires_at": "2026-12-10T13:53:14.383385+00:00",
+  "data": {
+    "routes": [],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

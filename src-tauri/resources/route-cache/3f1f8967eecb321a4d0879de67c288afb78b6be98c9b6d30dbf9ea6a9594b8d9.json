@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:11:27.306748+00:00",
+  "expires_at": "2026-09-01T15:11:27.306748+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:%252FizwmZR0F%252Bzp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "%252FizwmZR0F%252Bzp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2026-04-1313:35:47玄武湖",
+      "distance": 16.44,
+      "elevation_gain": 134.0,
+      "duration": "03:27:01",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-%252FizwmZR0F%252Bzp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "X~u ᥫᩣᯓ",
+      "published_at": "2026-04-13 13:35:48",
+      "likes": 1,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "43623211",
+    "activity_type": "【步行】",
+    "moving_duration": "03:27:01",
+    "avg_speed": "4.77 km/h",
+    "max_elevation": "23 m",
+    "description": null,
+    "tags": [
+      "散步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "16.44 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "03:27:01"
+      },
+      {
+        "label": "运动均速",
+        "value": "4.77 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "23 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "134 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "43623211"
+      },
+      {
+        "label": "作者",
+        "value": "X~u ᥫᩣᯓ"
+      },
+      {
+        "label": "赞",
+        "value": "1"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "玄武湖景区十里长堤门",
+        "distance": "0km",
+        "recorded_at": "2026-04-13 13:35:48",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "亚沙公益南京服务中心",
+        "distance": "16.44km",
+        "recorded_at": "2026-04-13 17:02:59",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

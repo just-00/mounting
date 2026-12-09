@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-12-09T13:53:21.681462100+00:00",
+  "expires_at": "2026-12-24T13:53:21.681462100+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:4E3Ob6uGWU7p%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "4E3Ob6uGWU7p%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】花桥生态湿地净水公园",
+      "distance": 1.4,
+      "elevation_gain": 6.0,
+      "duration": "00:09:21",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-4E3Ob6uGWU7p%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "沈小乖",
+      "published_at": "2026-06-07 13:21:52",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "37992103",
+    "activity_type": "【步行】",
+    "moving_duration": "00:09:21",
+    "avg_speed": "8.96 km/h",
+    "max_elevation": "11 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "1.4 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "00:09:21"
+      },
+      {
+        "label": "运动均速",
+        "value": "8.96 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "11 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "6 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "37992103"
+      },
+      {
+        "label": "作者",
+        "value": "沈小乖"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "起点",
+        "distance": "0km",
+        "recorded_at": "2026-06-07 13:21:52",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "终点",
+        "distance": "1.4km",
+        "recorded_at": "2026-06-07 13:31:16",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

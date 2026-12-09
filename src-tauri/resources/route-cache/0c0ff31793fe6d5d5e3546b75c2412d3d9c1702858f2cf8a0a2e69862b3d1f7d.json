@@ -1,0 +1,58 @@
+{
+  "fetched_at": "2026-11-26T13:06:00.560757400+00:00",
+  "expires_at": "2026-12-11T13:06:00.560757400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:ku0X5dzjA8fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "ku0X5dzjA8fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-03-1907:22苏州昆山市",
+        "distance": 1.82,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=OYvP%2BxoP35dMCqgMGgzI2A%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=ytS3CQ0fILH6lyTbzhkD%2Bg%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-ku0X5dzjA8fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 1,
+        "location": "苏州 - 昆山",
+        "author": "zs_6260033",
+        "published_at": "2023-03-19",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:kCwKzJO96B4%253D",
+        "provider": "2bulu",
+        "external_id": "kCwKzJO96B4%253D",
+        "title": "【步行】苏州昆山2017-07-07",
+        "distance": 92.64,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=3AtjrDyNRWqtCyiHb%2B0U6g%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=ytS3CQ0fILH6lyTbzhkD%2Bg%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-kCwKzJO96B4%253D.htm",
+        "popularity": 4,
+        "location": "苏州 - 昆山",
+        "author": "大牙",
+        "published_at": "2017-07-07",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 2,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

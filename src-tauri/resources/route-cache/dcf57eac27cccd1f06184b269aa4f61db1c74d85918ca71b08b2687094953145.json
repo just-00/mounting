@@ -1,0 +1,65 @@
+{
+  "fetched_at": "2026-08-17T10:22:41.467461200+00:00",
+  "expires_at": "2026-09-01T10:22:41.467461200+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:NgJCKFHvcT%252Fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "NgJCKFHvcT%252Fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【其他】2025-03-2316:23北京西城区北海公园",
+        "distance": 0.72,
+        "elevation_gain": 0.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=aonuGr64F9%2Fv4IyQCiCsLA%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-NgJCKFHvcT%252Fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:ua55gPMFj0fp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "ua55gPMFj0fp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2023-05-0616:03:41",
+        "distance": 1.55,
+        "elevation_gain": 29.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=zdrRdWfWUEFGhheCQZeyHg%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=9LCvntigDCW29cTNOuapGQ%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-ua55gPMFj0fp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:i%252F8v84soylXp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "i%252F8v84soylXp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】亲子北海公园濠濮间2023-02-1209:38北京西城区",
+        "distance": 2.18,
+        "elevation_gain": 25.0,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=B6NvebnsG6KgCp3MYoOEaw%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=jGUy9J3qbDKl0dvZ1AtZvQ%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-i%252F8v84soylXp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 1,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

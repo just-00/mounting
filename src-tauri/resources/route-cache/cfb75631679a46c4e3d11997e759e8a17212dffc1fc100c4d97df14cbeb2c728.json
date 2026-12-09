@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:50:45.957161+00:00",
+  "expires_at": "2026-09-01T14:50:45.957161+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:k45FCXuiV%252Brp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "k45FCXuiV%252Brp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2025-09-0710:19南京阅江楼景区",
+      "distance": 1.95,
+      "elevation_gain": 87.0,
+      "duration": "01:13:11",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=SJqrud%2FloELP9%2BQqBoOMrA%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-k45FCXuiV%252Brp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "MISS.JIANG",
+      "published_at": "2025-09-07 10:19:31",
+      "likes": 2,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "32084742",
+    "activity_type": "【步行】",
+    "moving_duration": "01:13:11",
+    "avg_speed": "1.6 km/h",
+    "max_elevation": "104 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "1.95 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:13:11"
+      },
+      {
+        "label": "运动均速",
+        "value": "1.6 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "104 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "87 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "32084742"
+      },
+      {
+        "label": "作者",
+        "value": "MISS.JIANG"
+      },
+      {
+        "label": "赞",
+        "value": "2"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "5"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "阅江楼景区东门停车场",
+        "distance": "0km",
+        "recorded_at": "2025-09-07 10:19:31",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "阅江楼景区东门停车场",
+        "distance": "1.95km",
+        "recorded_at": "2025-09-07 11:32:45",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

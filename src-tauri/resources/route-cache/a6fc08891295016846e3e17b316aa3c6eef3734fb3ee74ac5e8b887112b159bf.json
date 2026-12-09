@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-11-26T06:22:51.264785900+00:00",
+  "expires_at": "2026-12-11T06:22:51.264785900+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:q4BDsz811HXp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "q4BDsz811HXp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2023-02-1216:44:30",
+      "distance": 6.4,
+      "elevation_gain": 0.0,
+      "duration": "01:48:05",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-q4BDsz811HXp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "zs_0459919",
+      "published_at": "2023-02-12 14:42:40",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "68939791",
+    "activity_type": "【步行】",
+    "moving_duration": "01:48:05",
+    "avg_speed": "3.56 km/h",
+    "max_elevation": "14 m",
+    "description": null,
+    "tags": [
+      "散步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "6.4 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:48:05"
+      },
+      {
+        "label": "运动均速",
+        "value": "3.56 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "14 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "0 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "68939791"
+      },
+      {
+        "label": "作者",
+        "value": "zs_0459919"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "6"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "昆山市城市生态森林公园-好人广场",
+        "distance": "0km",
+        "recorded_at": "2023-02-12 14:42:40",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "江苏省苏州市昆山市江浦路66号",
+        "distance": "6.4km",
+        "recorded_at": "2023-02-12 16:44:31",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

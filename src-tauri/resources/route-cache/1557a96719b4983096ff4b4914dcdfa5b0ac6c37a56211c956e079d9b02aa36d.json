@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:41:04.465141500+00:00",
+  "expires_at": "2026-09-01T14:41:04.465141500+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:CuEMheLY3Wvp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "CuEMheLY3Wvp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2022-10-2921:52:16",
+      "distance": 8.58,
+      "elevation_gain": 0.0,
+      "duration": "01:32:38",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=KWpbpv5sV7LUReVEjSIkEA%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-CuEMheLY3Wvp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "蓝色静雪河",
+      "published_at": "2022-10-29 20:18:19",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "71772076",
+    "activity_type": "【步行】",
+    "moving_duration": "01:32:38",
+    "avg_speed": "5.56 km/h",
+    "max_elevation": "17 m",
+    "description": null,
+    "tags": [
+      "散步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "8.58 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "01:32:38"
+      },
+      {
+        "label": "运动均速",
+        "value": "5.56 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "17 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "0 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "71772076"
+      },
+      {
+        "label": "作者",
+        "value": "蓝色静雪河"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "慕思睡眠体验馆(江心洲店)",
+        "distance": "0km",
+        "recorded_at": "2022-10-29 20:18:19",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "归鸿堂",
+        "distance": "8.58km",
+        "recorded_at": "2022-10-29 21:52:16",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

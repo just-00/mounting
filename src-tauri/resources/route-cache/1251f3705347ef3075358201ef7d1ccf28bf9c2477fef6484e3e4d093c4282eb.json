@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T14:27:24.447754800+00:00",
+  "expires_at": "2026-09-01T14:27:24.447754800+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】2020-09-1905:00南京老山50公里越野赛zhang100",
+      "distance": 49.72,
+      "elevation_gain": 1795.0,
+      "duration": "09:14:16",
+      "difficulty": null,
+      "cover_url": "https://down-files.2bulu.com/f/d1?downParams=vvZlcIKc7VvB5epHF5VCRA%3D%3D%0A",
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-MGR7sbVGEwTp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "张一百",
+      "published_at": "2020-09-19 05:00:34",
+      "likes": 0,
+      "collections": 1,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "88034223",
+    "activity_type": "【步行】",
+    "moving_duration": "09:14:16",
+    "avg_speed": "5.38 km/h",
+    "max_elevation": "435 m",
+    "description": "49公里 攀升：2350米 路线：老山森林公园西门停车场（起点）-伏龙山-大横山-鹰咀山-老山森林汽车公园-平司路-大窑塘水库-岸沟-隆兴庵-龙洞-大刺山-石龙路-狮子岭兜率寺-狮平线-大洼口-响铃庵-张冲水库-大马山-大横山-伏龙山-老山森林公园西门停车场（终点）。",
+    "tags": [
+      "跑步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "49.72 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "09:14:16"
+      },
+      {
+        "label": "运动均速",
+        "value": "5.38 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "435 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "1795 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "88034223"
+      },
+      {
+        "label": "作者",
+        "value": "张一百"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "1"
+      },
+      {
+        "label": "标注点",
+        "value": "2"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "老山国家森林公园",
+        "distance": "0km",
+        "recorded_at": "2020-09-19 05:00:34",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "老山国家森林公园",
+        "distance": "49.72km",
+        "recorded_at": "2020-09-19 14:17:51",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-08-17T15:15:38.635067300+00:00",
+  "expires_at": "2026-09-01T15:15:38.635067300+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:TQiYbTLY%252Fyvp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "TQiYbTLY%252Fyvp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】紫金山24公里1700爬升高难度路线",
+      "distance": 24.6,
+      "elevation_gain": 1489.0,
+      "duration": "15:41:54",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-TQiYbTLY%252Fyvp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "龙娟疯",
+      "published_at": "2025-03-09 15:34:17",
+      "likes": 0,
+      "collections": 0,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "41625843",
+    "activity_type": "【步行】",
+    "moving_duration": "15:41:54",
+    "avg_speed": "1.57 km/h",
+    "max_elevation": "428 m",
+    "description": null,
+    "tags": [
+      "外部导入"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "24.6 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "15:41:54"
+      },
+      {
+        "label": "运动均速",
+        "value": "1.57 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "428 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "1489 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "41625843"
+      },
+      {
+        "label": "作者",
+        "value": "龙娟疯"
+      },
+      {
+        "label": "赞",
+        "value": "0"
+      },
+      {
+        "label": "收藏",
+        "value": "0"
+      },
+      {
+        "label": "标注点",
+        "value": "0"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "南京X射箭训练中心",
+        "distance": "0km",
+        "recorded_at": "2025-03-09 15:34:17",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "玄武湖景区十里长堤",
+        "distance": "24.6km",
+        "recorded_at": "2025-03-10 07:16:15",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

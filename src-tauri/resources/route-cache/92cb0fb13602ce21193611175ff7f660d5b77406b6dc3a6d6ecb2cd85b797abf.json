@@ -1,0 +1,80 @@
+{
+  "fetched_at": "2026-11-26T11:19:17.362473700+00:00",
+  "expires_at": "2026-12-11T11:19:17.362473700+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:M1iOm7JUDTHp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "M1iOm7JUDTHp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】2026-07-3019:07:09",
+        "distance": 19.51,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=K57vEHC6ZicuVQyIQee7rQ%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-M1iOm7JUDTHp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "杭州 - 拱墅",
+        "author": "💤睡个好觉s",
+        "published_at": "2026-07-30",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:0c74thbFMHnp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "0c74thbFMHnp%252FR2KBg5Tzw%253D%253D",
+        "title": "【骑行】2025-05-1014:25:31",
+        "distance": 32.16,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=F0nndJDzCKEbxVqC2t3iLQ%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-0c74thbFMHnp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 0,
+        "location": "苏州 - 吴中",
+        "author": "skeletonli",
+        "published_at": "2025-05-10",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      },
+      {
+        "id": "2bulu:bwDvKuBYUEQ%253D",
+        "provider": "2bulu",
+        "external_id": "bwDvKuBYUEQ%253D",
+        "title": "【骑行】骑行2015-11-2208:04",
+        "distance": 7.2,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=Ujl6LLZFL9%2BtCyiHb%2B0U6g%3D%3D%0A",
+        "track_preview_url": null,
+        "source_url": "https://www.2bulu.com/track/t-bwDvKuBYUEQ%253D.htm",
+        "popularity": 4,
+        "location": "杭州 - 拱墅",
+        "author": "Beatrice",
+        "published_at": "2015-11-22",
+        "likes": 0,
+        "collections": 0,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 3,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}

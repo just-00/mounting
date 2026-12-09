@@ -1,0 +1,36 @@
+{
+  "fetched_at": "2026-12-09T10:22:01.507766400+00:00",
+  "expires_at": "2026-12-24T10:22:01.507766400+00:00",
+  "data": {
+    "routes": [
+      {
+        "id": "2bulu:FCvBlmUJXTHp%252FR2KBg5Tzw%253D%253D",
+        "provider": "2bulu",
+        "external_id": "FCvBlmUJXTHp%252FR2KBg5Tzw%253D%253D",
+        "title": "【步行】24-03-2905:25〈TJJ〉温岭水桶岙超级大环线〈温岭黄金海岸线〉",
+        "distance": 67.33,
+        "elevation_gain": null,
+        "duration": null,
+        "difficulty": null,
+        "cover_url": "https://down-files.2bulu.com/f/d1?downParams=RyrHsvDbXoQUcQUtkRra%2BA%3D%3D%0A",
+        "track_preview_url": "https://down-files.2bulu.com/f/d1?downParams=W5avVUmtorXhcDaM1bOvog%3D%3D%0A",
+        "source_url": "https://www.2bulu.com/track/t-FCvBlmUJXTHp%252FR2KBg5Tzw%253D%253D.htm",
+        "popularity": 60,
+        "location": "台州 - 温岭",
+        "author": "幻想家Xim",
+        "published_at": "2024-03-29",
+        "likes": 19,
+        "collections": 22,
+        "favorited": false,
+        "visited": false,
+        "route_id": null
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "total_pages": 1,
+      "has_next": false,
+      "has_prev": false
+    }
+  }
+}
