@@ -13,15 +13,10 @@ impl Regions {
         let resource = app
             .path()
             .resource_dir()
-            .context("resource dir")?
-            .join("resources")
-            .join("regions.json");
+            .ok()
+            .map(|dir| dir.join("resources").join("regions.json"));
         let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/regions.json");
-        let path = if resource.exists() {
-            resource
-        } else {
-            dev_path
-        };
+        let path = resource.filter(|path| path.exists()).unwrap_or(dev_path);
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read regions {:?}", path))?;
         let data: RegionsData = serde_json::from_str(&text).context("parse regions")?;

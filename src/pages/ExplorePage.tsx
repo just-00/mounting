@@ -224,6 +224,9 @@ function locationErrorMessage(err: unknown): string {
 
 function poiDistrictCode(poi: PoiRecord, districts: DistrictRef[]): string | null {
   if (!districts.length) return null;
+  if (poi.district_code && districts.some((district) => district.code === poi.district_code)) {
+    return poi.district_code;
+  }
   const byName = [...districts].sort((a, b) => b.name.length - a.name.length);
   const named = byName.find(
     (d) => poi.address.includes(d.name) || poi.name.includes(d.name),
@@ -386,12 +389,10 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [regions]);
 
   const refreshPoisFromDb = useCallback(async () => {
-    if (locatingRef.current || awaitingLocatedRegionRef.current) return;
     const code = cityCodeRef.current;
     if (!code) return;
     const list = validPois(await api.getPoisByCity(code));
     if (cityCodeRef.current !== code) return;
-    if (locatingRef.current || awaitingLocatedRegionRef.current) return;
     poiCacheRef.current.set(code, list);
     setPois(list);
     if (list.length) {
@@ -405,6 +406,11 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       }
     }
   }, []);
+
+  const releaseLocatedRegion = useCallback(() => {
+    setAwaitingRegion(false);
+    void refreshPoisFromDb();
+  }, [refreshPoisFromDb, setAwaitingRegion]);
 
   const schedulePoiRefresh = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -720,13 +726,13 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       })
       .catch((err) => {
         console.error(err);
-        setAwaitingRegion(false);
+        releaseLocatedRegion();
       });
 
     return () => {
       cancelled = true;
     };
-  }, [cityCode, setAwaitingRegion]);
+  }, [cityCode, releaseLocatedRegion]);
 
   useEffect(() => {
     setStreets([]);
@@ -752,17 +758,17 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         } else {
           setStreetName(list.some((item) => item.name === pending) ? pending : "");
         }
-        setAwaitingRegion(false);
+        releaseLocatedRegion();
       })
       .catch((err) => {
         console.error(err);
-        setAwaitingRegion(false);
+        releaseLocatedRegion();
       });
 
     return () => {
       cancelled = true;
     };
-  }, [districtCode, setAwaitingRegion]);
+  }, [districtCode, releaseLocatedRegion]);
 
   useEffect(() => {
     if (!selectedPoi) return;
@@ -778,13 +784,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [districtCode, streetName, cityCode]);
 
   useEffect(() => {
-    if (!cityCode || locating || awaitingLocatedRegion) {
-      if (locating || awaitingLocatedRegion) {
-        setPois([]);
-        setLoadingPois(false);
-      }
-      return;
-    }
+    if (!cityCode) return;
 
     let cancelled = false;
     const code = cityCode;
@@ -793,7 +793,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         pendingFocusPoiRef.current != null &&
         selectedFocusIdRef.current === pendingFocusPoiRef.current.poi_id;
       setPoiError(null);
-      if (!keepFocus) {
+      if (!keepFocus && !locatingRef.current && !awaitingLocatedRegionRef.current) {
         routesRequestRef.current += 1;
         setSelectedPoi(null);
         setRoutes([]);
@@ -814,7 +814,6 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           }
         }
       } else {
-        setPois([]);
         setLoadingPois(true);
       }
 
@@ -872,13 +871,13 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [awaitingLocatedRegion, cacheOnly, cityCode, locating]);
+  }, [cacheOnly, cityCode]);
 
   useEffect(() => {
-    if (cacheOnly || !cityCode || locating || awaitingLocatedRegion) return;
+    if (cacheOnly || !cityCode) return;
     const district = pendingDistrictRef.current || districtCode || undefined;
     api.ensureCityPoi(cityCode, false, false, district).catch(console.error);
-  }, [awaitingLocatedRegion, cacheOnly, cityCode, districtCode, locating]);
+  }, [cacheOnly, cityCode, districtCode]);
 
   const loadRoutes = async (
     poi: PoiRecord,
@@ -1048,13 +1047,13 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           if (street && streetsRef.current.some((item) => item.name === street)) {
             pendingStreetRef.current = null;
             setStreetName(street);
-            setAwaitingRegion(false);
+            releaseLocatedRegion();
             return;
           }
           if (!street) {
             pendingStreetRef.current = null;
             setStreetName("");
-            setAwaitingRegion(false);
+            releaseLocatedRegion();
             return;
           }
         }
@@ -1064,7 +1063,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       setAwaitingRegion(true);
       setCityCode(resolved.city_code);
     },
-    [rememberCity, setAwaitingRegion],
+    [releaseLocatedRegion, rememberCity, setAwaitingRegion],
   );
 
   const alreadyAtLocation = useCallback((resolved: ResolvedLocation, coords: [number, number]) => {
@@ -1092,7 +1091,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     }
     routesRequestRef.current += 1;
     setAwaitingRegion(true);
-    setPois([]);
+    setLoadingPois(true);
     setMapPois([]);
     setSelectedPoi(null);
     setRoutes([]);
@@ -1125,7 +1124,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         : resolved;
       const nextCenter: [number, number] = [pos.longitude, pos.latitude];
       if (!coarse && alreadyAtLocation(applied, nextCenter)) {
-        setAwaitingRegion(false);
+        releaseLocatedRegion();
         setGpsSelected(true);
         return;
       }
@@ -1150,7 +1149,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       const message = locationErrorMessage(err);
       setLocationError(message);
       showToast(message);
-      setAwaitingRegion(false);
+      releaseLocatedRegion();
       if (!cityCodeRef.current) applyFallbackCity(regionsRef.current);
     } finally {
       if (requestId === locateRequestRef.current) {
@@ -1164,7 +1163,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     applyResolvedLocation,
     beginLocateMove,
     config.amap_key,
-    setAwaitingRegion,
+    releaseLocatedRegion,
     showToast,
   ]);
 
@@ -1748,7 +1747,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                 <strong>
                   {poiListHidden
                     ? "定位中…"
-                    : `${poiListTitle} · ${visiblePois.length} 个景点`}
+                    : loadingPois && !visiblePois.length
+                      ? `${poiListTitle} · 加载中…`
+                      : `${poiListTitle} · ${visiblePois.length} 个景点`}
                 </strong>
               </div>
               {poiListHidden ? (
