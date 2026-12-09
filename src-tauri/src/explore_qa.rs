@@ -305,10 +305,7 @@ async fn post_chat(
     if let Some(code) = parsed.code {
         let code = json_code(&Some(code));
         if !code.is_empty() && code != "200" && code != "0" {
-            return Err(format!(
-                "{code}:{}",
-                parsed.message.unwrap_or_default()
-            ));
+            return Err(format!("{code}:{}", parsed.message.unwrap_or_default()));
         }
     }
     if !status.is_success() {
@@ -394,7 +391,8 @@ fn user_facing_llm_error(err: &str) -> String {
     if err.contains("1113") || err.contains("余额") || err.contains("资源包") {
         return "模型账号余额不足，或当前模型需要付费".into();
     }
-    if err.contains("1211") || err.contains("模型不存在") || lower.contains("model_not_found") {
+    if err.contains("1211") || err.contains("模型不存在") || lower.contains("model_not_found")
+    {
         return "问答模型不存在，请在设置里核对模型名".into();
     }
     if err.contains("1110") || err.contains("账户异常") {
@@ -464,12 +462,7 @@ async fn run_resolve(
         emit_progress(
             &app,
             &request.request_id,
-            &format!(
-                "正在核对第 {}/{} 条：{}…",
-                index + 1,
-                total,
-                candidate.name
-            ),
+            &format!("正在核对第 {}/{} 条：{}…", index + 1, total, candidate.name),
         );
         match candidate.kind.as_str() {
             "route" => {
@@ -496,14 +489,9 @@ async fn run_resolve(
                 }
             }
             _ => {
-                if let Some(poi) = resolve_spot(
-                    &app,
-                    candidate,
-                    &request,
-                    &mut network_used,
-                    &mut seen_pois,
-                )
-                .await?
+                if let Some(poi) =
+                    resolve_spot(&app, candidate, &request, &mut network_used, &mut seen_pois)
+                        .await?
                 {
                     let name = poi.name.clone();
                     emit_item(
@@ -533,9 +521,8 @@ async fn run_resolve(
             names.push(title);
         }
         if names.is_empty() {
-            empty_hint = Some(
-                "这边暂时对不上已有景点或路线，换个地名或切到「路线」页搜索。".into(),
-            );
+            empty_hint =
+                Some("这边暂时对不上已有景点或路线，换个地名或切到「路线」页搜索。".into());
         }
     }
 
@@ -587,9 +574,10 @@ async fn resolve_spot(
     let amap_key = state
         .with_config(|c| c.amap_key.clone())
         .map_err(|e| e.to_string())?;
-    let fetched = poi::search_keyword_pois(&amap_key, &city_code, &city_name, &province_name, query)
-        .await
-        .unwrap_or_default();
+    let fetched =
+        poi::search_keyword_pois(&amap_key, &city_code, &city_name, &province_name, query)
+            .await
+            .unwrap_or_default();
     let Some(best) = pick_best_poi(&fetched, query) else {
         return Ok(None);
     };
@@ -627,7 +615,15 @@ async fn resolve_route(
     let (city_code, city_name, _) =
         resolve_city_ref(&app.state::<AppState>().regions, candidate, request);
     let _ = city_code;
-    search_one_route(app, &keyword, &city_name, network_used, seen, ignore_network_cap).await
+    search_one_route(
+        app,
+        &keyword,
+        &city_name,
+        network_used,
+        seen,
+        ignore_network_cap,
+    )
+    .await
 }
 
 async fn search_one_route(
@@ -660,6 +656,12 @@ async fn search_one_route(
             .map_err(|e| e.to_string())?;
         list
     } else {
+        let cache_only = state
+            .with_config(|c| c.amap_key.trim().is_empty())
+            .unwrap_or(true);
+        if cache_only {
+            return Ok(None);
+        }
         if !ignore_network_cap && *network_used >= MAX_CANDIDATE_NETWORK {
             return Ok(None);
         }
@@ -683,6 +685,7 @@ async fn search_one_route(
             &storage_root,
             1,
             "0",
+            false,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -865,11 +868,21 @@ fn pick_best_poi(list: &[PoiRecord], query: &str) -> Option<PoiRecord> {
             let score = poi_match_score(poi, query);
             (score > 0).then_some((score, poi))
         })
-        .max_by_key(|(score, poi)| (*score, scenic_rank(&poi.scenic_level), rating_value(&poi.rating)))
+        .max_by_key(|(score, poi)| {
+            (
+                *score,
+                scenic_rank(&poi.scenic_level),
+                rating_value(&poi.rating),
+            )
+        })
         .map(|(_, poi)| poi.clone())
 }
 
-fn pick_best_route(list: &[NormalizedRoute], keyword: &str, city_name: &str) -> Option<NormalizedRoute> {
+fn pick_best_route(
+    list: &[NormalizedRoute],
+    keyword: &str,
+    city_name: &str,
+) -> Option<NormalizedRoute> {
     if list.is_empty() {
         return None;
     }
@@ -878,7 +891,11 @@ fn pick_best_route(list: &[NormalizedRoute], keyword: &str, city_name: &str) -> 
     let scored: Vec<(i32, &NormalizedRoute)> = list
         .iter()
         .map(|route| {
-            let hay = format!("{} {}", route.location.clone().unwrap_or_default(), route.title);
+            let hay = format!(
+                "{} {}",
+                route.location.clone().unwrap_or_default(),
+                route.title
+            );
             let mut score = 0;
             if hay.contains(keyword) || (!q.is_empty() && hay.contains(&q)) {
                 score += 50;
@@ -892,10 +909,7 @@ fn pick_best_route(list: &[NormalizedRoute], keyword: &str, city_name: &str) -> 
         .collect();
     scored
         .iter()
-        .filter(|(score, route)| {
-            *score >= 50
-                || route_in_city(route, city_name)
-        })
+        .filter(|(score, route)| *score >= 50 || route_in_city(route, city_name))
         .max_by_key(|(score, route)| (*score, route.popularity.unwrap_or(0)))
         .map(|(_, route)| (*route).clone())
 }
@@ -904,7 +918,11 @@ fn route_in_city(route: &NormalizedRoute, city_name: &str) -> bool {
     if city_name.is_empty() {
         return true;
     }
-    let hay = format!("{} {}", route.location.clone().unwrap_or_default(), route.title);
+    let hay = format!(
+        "{} {}",
+        route.location.clone().unwrap_or_default(),
+        route.title
+    );
     let short = city_name.trim_end_matches('市');
     hay.contains(city_name) || hay.contains(short)
 }
@@ -932,7 +950,9 @@ fn question_tokens(question: &str) -> Vec<String> {
     let chars: Vec<char> = question.chars().filter(|c| !c.is_whitespace()).collect();
     for window in chars.windows(2) {
         let token: String = window.iter().collect();
-        if token.chars().all(|c| c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c))
+        if token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c))
         {
             tokens.push(token);
         }
@@ -1024,9 +1044,7 @@ mod tests {
     #[test]
     fn chat_url_appends_completions_when_needed() {
         assert_eq!(
-            normalize_chat_completions_url(
-                "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-            ),
+            normalize_chat_completions_url("https://open.bigmodel.cn/api/paas/v4/chat/completions"),
             "https://open.bigmodel.cn/api/paas/v4/chat/completions"
         );
         assert_eq!(

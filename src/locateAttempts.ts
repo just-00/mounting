@@ -1,6 +1,6 @@
 export const LOCATE_TIMEOUTS_MS = {
   native: 10_000,
-  browser: 4_000,
+  browser: 10_000,
   js: 8_000,
   ip: 8_000,
   overall: 16_000,

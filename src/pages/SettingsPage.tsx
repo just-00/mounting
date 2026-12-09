@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
 import { LocateProvinceButton } from "../components/LocateProvinceButton";
 import { Toast } from "../components/Toast";
 import type { AppConfig, ProvinceRef } from "../types";
@@ -20,8 +21,9 @@ export function SettingsPage({ config, onSaved }: Props) {
   useEffect(() => setDraft(config), [config]);
 
   useEffect(() => {
-    api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
-  }, []);
+    const load = hasAmapKey(draft.amap_key) ? api.getRegions() : api.getCachedRegions();
+    load.then((data) => setRegions(data.provinces)).catch(console.error);
+  }, [draft.amap_key]);
 
   const toggleProvince = (name: string) => {
     setDraft((prev) => {
@@ -84,6 +86,7 @@ export function SettingsPage({ config, onSaved }: Props) {
           value={draft.amap_key}
           onChange={(e) => setDraft({ ...draft, amap_key: e.target.value })}
         />
+        {!hasAmapKey(draft.amap_key) ? <CacheOnlyHint compact /> : null}
       </div>
 
       <div className="field">
@@ -157,15 +160,17 @@ export function SettingsPage({ config, onSaved }: Props) {
         >
           清空路线缓存
         </button>
-        <button
-          className="btn"
-          onClick={async () => {
-            await api.startPoiPrefetch();
-            setMessage("已开始后台 POI 预拉");
-          }}
-        >
-          重新预拉 POI
-        </button>
+        {hasAmapKey(draft.amap_key) ? (
+          <button
+            className="btn"
+            onClick={async () => {
+              await api.startPoiPrefetch();
+              setMessage("已开始后台 POI 预拉");
+            }}
+          >
+            重新预拉 POI
+          </button>
+        ) : null}
       </div>
     </div>
   );

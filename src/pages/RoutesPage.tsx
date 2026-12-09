@@ -1,23 +1,36 @@
 import { useState } from "react";
 import { api, providerLabel } from "../api";
+import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
 import { RouteCard } from "../components/RouteCard";
 import { ROUTE_SORT_OPTIONS, type RouteSortType } from "../routeSort";
 import type { NormalizedRoute } from "../types";
 
-export function RoutesPage() {
+interface Props {
+  amapKey?: string;
+}
+
+export function RoutesPage({ amapKey = "" }: Props) {
+  const cacheOnly = !hasAmapKey(amapKey);
   const [keyword, setKeyword] = useState("");
   const [routes, setRoutes] = useState<NormalizedRoute[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [routeSort, setRouteSort] = useState<RouteSortType>("0");
+  const [searched, setSearched] = useState(false);
 
   const search = async (forceRefresh = false, sortType: RouteSortType = routeSort) => {
     if (!keyword.trim()) return;
     setLoading(true);
     try {
-      const result = await api.searchRoutes(keyword.trim(), forceRefresh, undefined, sortType);
+      const result = await api.searchRoutes(
+        keyword.trim(),
+        cacheOnly ? false : forceRefresh,
+        undefined,
+        sortType,
+      );
       setRoutes(result.routes);
       setErrors(result.provider_errors);
+      setSearched(true);
     } finally {
       setLoading(false);
     }
@@ -25,6 +38,7 @@ export function RoutesPage() {
 
   return (
     <div className="routes-page">
+      {cacheOnly ? <CacheOnlyHint /> : null}
       <div className="card routes-search" style={{ padding: 16, marginBottom: 16 }}>
         <div className="field" style={{ marginBottom: 0 }}>
           <label>搜索路线（Enter 搜索）</label>
@@ -60,9 +74,11 @@ export function RoutesPage() {
             <button className="btn btn-primary" onClick={() => search()}>
               搜索
             </button>
-            <button className="btn" onClick={() => search(true)}>
-              强制刷新
-            </button>
+            {!cacheOnly ? (
+              <button className="btn" onClick={() => search(true)}>
+                强制刷新
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -91,7 +107,15 @@ export function RoutesPage() {
               }}
             />
           ))}
-          {!routes.length && <div className="empty-state">输入关键词后按 Enter 搜索</div>}
+          {!routes.length && (
+            <div className="empty-state">
+              {searched
+                ? cacheOnly
+                  ? "没有该关键词的缓存路线"
+                  : "没有匹配的路线"
+                : "输入关键词后按 Enter 搜索"}
+            </div>
+          )}
         </div>
       )}
     </div>

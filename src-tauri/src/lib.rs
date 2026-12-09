@@ -43,6 +43,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::get_regions,
+            commands::get_cached_regions,
             commands::locate_current_province,
             commands::get_device_location,
             commands::get_pois_by_city,

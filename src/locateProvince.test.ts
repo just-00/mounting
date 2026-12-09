@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  isCoarseExploreLocation,
   pointFromCitySearchResult,
   readExploreCoordinates,
   type GeoPoint,
@@ -38,7 +39,7 @@ describe("readExploreCoordinates", () => {
       },
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
     });
-    expect(point).toEqual(POINT);
+    expect(point).toEqual({ ...POINT, source: "native" });
   });
 
   it("falls through Windows native stub to browser geolocation", async () => {
@@ -53,10 +54,10 @@ describe("readExploreCoordinates", () => {
       },
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
     });
-    expect(point).toEqual(POINT);
+    expect(point).toEqual({ ...POINT, source: "browser" });
   });
 
-  it("does not wait forever on a hanging browser callback", async () => {
+  it("does not wait forever on a hanging browser callback", { timeout: 15_000 }, async () => {
     const started = Date.now();
     const amap = vi.fn(async () => POINT);
     const point = await readExploreCoordinates({
@@ -68,9 +69,9 @@ describe("readExploreCoordinates", () => {
       getAmapLocation: amap,
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
     });
-    expect(point).toEqual(POINT);
+    expect(point).toEqual({ ...POINT, source: "city" });
     expect(amap).toHaveBeenCalled();
-    expect(Date.now() - started).toBeLessThan(8000);
+    expect(Date.now() - started).toBeLessThan(12_000);
   });
 
   it("uses AMap IP city center on Mac unbundled builds", async () => {
@@ -87,6 +88,21 @@ describe("readExploreCoordinates", () => {
       getAmapLocation: async () => POINT,
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
     });
-    expect(point).toEqual(POINT);
+    expect(point).toEqual({ ...POINT, source: "city" });
+  });
+});
+
+describe("isCoarseExploreLocation", () => {
+  it("treats IP city search as coarse", () => {
+    expect(isCoarseExploreLocation({ ...POINT, source: "city" })).toBe(true);
+  });
+
+  it("treats kilometer-scale browser accuracy as coarse", () => {
+    expect(
+      isCoarseExploreLocation({ ...POINT, source: "browser", accuracyMeters: 20_000 }),
+    ).toBe(true);
+    expect(
+      isCoarseExploreLocation({ ...POINT, source: "browser", accuracyMeters: 40 }),
+    ).toBe(false);
   });
 });

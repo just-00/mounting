@@ -165,7 +165,12 @@ impl RouteCache {
         self.write(&key, route, DETAIL_TTL_DAYS)
     }
 
-    fn write<T: serde::Serialize + ?Sized>(&self, key: &str, data: &T, ttl_days: i64) -> Result<()> {
+    fn write<T: serde::Serialize + ?Sized>(
+        &self,
+        key: &str,
+        data: &T,
+        ttl_days: i64,
+    ) -> Result<()> {
         let fetched_at = Utc::now();
         let expires_at = fetched_at + Duration::days(ttl_days);
         let payload = CachePayload {
@@ -210,10 +215,22 @@ impl RouteCache {
             .join(format!("{}.jpg", Self::hash_key(url.trim())))
     }
 
-    fn apply_local_images(&self, routes: &mut [NormalizedRoute]) {
+    pub(crate) fn apply_local_images(&self, routes: &mut [NormalizedRoute]) {
         for route in routes {
             rewrite_option_url(&mut route.cover_url, |url| self.image_cache_path(url));
-            rewrite_option_url(&mut route.track_preview_url, |url| self.image_cache_path(url));
+            rewrite_option_url(&mut route.track_preview_url, |url| {
+                self.image_cache_path(url)
+            });
+        }
+    }
+
+    pub(crate) fn apply_cached_detail_images(&self, detail: &mut RouteDetail) {
+        self.apply_local_images(std::slice::from_mut(&mut detail.route));
+        for url in &mut detail.photos {
+            rewrite_owned_url(url, |remote| self.image_cache_path(remote));
+        }
+        for point in &mut detail.waypoints {
+            rewrite_option_url(&mut point.photo_url, |url| self.image_cache_path(url));
         }
     }
 
@@ -235,16 +252,12 @@ impl RouteCache {
     pub async fn hydrate_detail_images(&self, detail: &mut RouteDetail) {
         self.hydrate_route_images(std::slice::from_mut(&mut detail.route))
             .await;
-        let extra = detail
-            .photos
-            .iter()
-            .map(String::as_str)
-            .chain(
-                detail
-                    .waypoints
-                    .iter()
-                    .filter_map(|point| point.photo_url.as_deref()),
-            );
+        let extra = detail.photos.iter().map(String::as_str).chain(
+            detail
+                .waypoints
+                .iter()
+                .filter_map(|point| point.photo_url.as_deref()),
+        );
         let missing = unique_missing_urls(extra, |url| self.image_cache_path(url));
         self.download_missing_images(missing).await;
         for url in &mut detail.photos {
@@ -293,7 +306,10 @@ impl RouteCache {
         let bytes = ROUTE_IMAGE_CLIENT
             .get(url)
             .header("Referer", "https://www.2bulu.com/")
-            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            .header(
+                "Accept",
+                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            )
             .send()
             .await
             .ok()?
@@ -545,7 +561,14 @@ mod tests {
         let dir = temp_dir("mounting-route-empty");
         let cache = RouteCache::new(dir.clone());
         cache
-            .write_search("2bulu", "没有这条线的公园", 1, "0", &[], &empty_pagination())
+            .write_search(
+                "2bulu",
+                "没有这条线的公园",
+                1,
+                "0",
+                &[],
+                &empty_pagination(),
+            )
             .unwrap();
         let cached = cache
             .read_search("2bulu", "没有这条线的公园", 1, "0")
@@ -611,7 +634,10 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         payload.expires_at = (Utc::now() - Duration::hours(1)).to_rfc3339();
         fs::write(&path, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
-        assert!(cache.read_search("2bulu", "过期空结果", 1, "0").unwrap().is_none());
+        assert!(cache
+            .read_search("2bulu", "过期空结果", 1, "0")
+            .unwrap()
+            .is_none());
         assert!(!path.exists());
         let _ = fs::remove_dir_all(dir);
     }

@@ -48,6 +48,7 @@ pub fn compute_daily_spot(
     db: &Database,
     regions: &Regions,
     recommendation: &RecommendationConfig,
+    cache_only: bool,
 ) -> Result<DailySpotResponse> {
     let today = Local::now().format("%Y-%m-%d").to_string();
 
@@ -72,6 +73,15 @@ pub fn compute_daily_spot(
 
     let candidates = filter_primary_pois(db.get_pois_by_city_codes(&city_codes)?);
     if candidates.is_empty() {
+        if cache_only {
+            return Ok(DailySpotResponse {
+                status: "error".into(),
+                poi: None,
+                message: Some(
+                    "未填写高德 API Key，当前没有已缓存景点。填写 Key 后可在线拉取。".into(),
+                ),
+            });
+        }
         if is_prefetch_running() {
             return Ok(DailySpotResponse {
                 status: "loading".into(),
@@ -117,7 +127,7 @@ pub fn try_lock_after_poi_fetch(
     if db.get_daily_poi_id(&today)?.is_some() {
         return Ok(None);
     }
-    let response = compute_daily_spot(db, regions, recommendation)?;
+    let response = compute_daily_spot(db, regions, recommendation, false)?;
     if response.status == "ready" {
         Ok(Some(response))
     } else {

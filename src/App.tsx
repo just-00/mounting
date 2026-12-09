@@ -92,7 +92,7 @@ export default function App() {
       </header>
       <main className={`content${view === "explore" || view === "routes" ? " content-fit" : ""}`}>
         <TabPanel active={view === "home"} mounted={mountedViews.has("home")}>
-          <DailySpotPage onOpenExplore={openPoiInExplore} />
+          <DailySpotPage amapKey={config.amap_key} onOpenExplore={openPoiInExplore} />
         </TabPanel>
         <TabPanel active={view === "explore"} mounted={mountedViews.has("explore")} fill>
           <ExplorePage
@@ -102,7 +102,7 @@ export default function App() {
           />
         </TabPanel>
         <TabPanel active={view === "routes"} mounted={mountedViews.has("routes")} fill>
-          <RoutesPage />
+          <RoutesPage amapKey={config.amap_key} />
         </TabPanel>
         <TabPanel active={view === "history"} mounted={mountedViews.has("history")}>
           <RecordsPage mode="history" active={view === "history"} />

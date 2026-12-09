@@ -1,5 +1,6 @@
 use crate::daily::{
-    daily_candidate_count, daily_candidate_pool_enough, resolve_city_codes, try_lock_after_poi_fetch,
+    daily_candidate_count, daily_candidate_pool_enough, resolve_city_codes,
+    try_lock_after_poi_fetch,
 };
 use crate::models::{DistrictRef, PoiRecord, ResolvedLocation};
 use crate::regions::Regions;
@@ -243,6 +244,13 @@ pub async fn load_city_districts(
         );
         return Ok(list);
     }
+    if amap_key.trim().is_empty() {
+        log_poi(
+            "skip",
+            &format!("api districts city={city_code} (no amap key)"),
+        );
+        return Ok(Vec::new());
+    }
     log_poi("network", &format!("api districts city={city_code}"));
     let key = city_code.to_string();
     let amap_key = amap_key.to_string();
@@ -279,6 +287,13 @@ async fn load_district_streets_logged(
         }
         return Ok(list);
     }
+    if amap_key.trim().is_empty() {
+        log_poi(
+            "skip",
+            &format!("api streets district={district_code} (no amap key)"),
+        );
+        return Ok(Vec::new());
+    }
     log_poi("network", &format!("api streets district={district_code}"));
     let key = district_code.to_string();
     let amap_key = amap_key.to_string();
@@ -309,6 +324,9 @@ pub async fn load_city_center(
         );
         write_city_center_cache(storage_root, city_code, center)?;
         return Ok(center);
+    }
+    if amap_key.trim().is_empty() {
+        anyhow::bail!("高德 API Key 未配置");
     }
     log_poi("network", &format!("api center city={city_code}"));
     let key = city_code.to_string();
@@ -398,7 +416,9 @@ fn street_search_keyword(street_name: &str, keyword: &str) -> String {
 
 fn amap_types_for_keyword(keyword: &str) -> Option<&'static str> {
     match keyword {
-        "风景名胜" | "自然保护区" | "地质公园" | "湿地" | "自然风景" => Some("110000"),
+        "风景名胜" | "自然保护区" | "地质公园" | "湿地" | "自然风景" => {
+            Some("110000")
+        }
         "公园" => Some("110100|110101|110103|110105"),
         "森林公园" => Some("110101"),
         "山峰" => Some("190401"),
@@ -858,10 +878,7 @@ fn finish_daily_prefetch_if_enough(app: &AppHandle, stop_when_daily_enough: bool
     if !stop_when_daily_enough || !daily_prefetch_has_enough(app) {
         return false;
     }
-    log_poi(
-        "skip",
-        "daily pool has more than 10 spots, stop prefetch",
-    );
+    log_poi("skip", "daily pool has more than 10 spots, stop prefetch");
     let state = app.state::<crate::state::AppState>();
     if let Ok(recommendation) = state.with_config(|c| c.recommendation.clone()) {
         let _ = state.with_db(|db| try_lock_after_poi_fetch(db, &state.regions, &recommendation));
@@ -2558,6 +2575,12 @@ pub fn needs_poi_prefetch(app: &AppHandle) -> Result<bool> {
         return Ok(false);
     }
 
+    let amap_key = state.with_config(|c| c.amap_key.clone())?;
+    if amap_key.trim().is_empty() {
+        log_poi("skip", "prefetch skip (amap key empty)");
+        return Ok(false);
+    }
+
     let recommendation = state.with_config(|c| c.recommendation.clone())?;
     let city_codes = resolve_city_codes(&state.regions, &recommendation);
     if city_codes.is_empty() {
@@ -2617,11 +2640,16 @@ fn clear_prefetch_error() {
 }
 
 pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
+    let amap_key = app
+        .state::<crate::state::AppState>()
+        .with_config(|c| c.amap_key.clone())
+        .unwrap_or_default();
+    if amap_key.trim().is_empty() {
+        log_poi("skip", "prefetch skipped (amap key empty)");
+        return;
+    }
     if daily_prefetch_has_enough(&app) {
-        log_poi(
-            "skip",
-            "daily pool has more than 10 spots, stop prefetch",
-        );
+        log_poi("skip", "daily pool has more than 10 spots, stop prefetch");
         return;
     }
     if PREFETCH_RUNNING.swap(true, Ordering::SeqCst) {
@@ -2643,10 +2671,7 @@ pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
                     }
                 }
                 if daily_prefetch_has_enough(&app) {
-                    log_poi(
-                        "skip",
-                        "daily pool has more than 10 spots, stop prefetch",
-                    );
+                    log_poi("skip", "daily pool has more than 10 spots, stop prefetch");
                     break 'cities;
                 }
                 if city_has_prefetch_data(&app, code) {
@@ -2678,10 +2703,7 @@ pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
                 if daily_prefetch_has_enough(&app) {
-                    log_poi(
-                        "skip",
-                        "daily pool has more than 10 spots, stop prefetch",
-                    );
+                    log_poi("skip", "daily pool has more than 10 spots, stop prefetch");
                     break 'cities;
                 }
                 if city_has_prefetch_data(&app, code) {
@@ -3225,25 +3247,13 @@ mod tests {
             city_code: "320500".into(),
             district_code: Some("320583".into()),
         };
-        assert!(district_is_unwanted(
-            Some(&wanted),
-            "320500",
-            "320506"
-        ));
-        assert!(!district_is_unwanted(
-            Some(&wanted),
-            "320500",
-            "320583"
-        ));
+        assert!(district_is_unwanted(Some(&wanted), "320500", "320506"));
+        assert!(!district_is_unwanted(Some(&wanted), "320500", "320583"));
         let city_wide = WantedPoiScope {
             city_code: "320500".into(),
             district_code: None,
         };
-        assert!(!district_is_unwanted(
-            Some(&city_wide),
-            "320500",
-            "320506"
-        ));
+        assert!(!district_is_unwanted(Some(&city_wide), "320500", "320506"));
     }
 
     #[test]
@@ -3517,23 +3527,14 @@ mod tests {
         ));
         assert!(is_non_nature_text("心悦广告", "风景名胜"));
         assert!(!is_non_nature_text("荷花池", "风景名胜;湖泊"));
-        assert!(is_non_nature_text(
-            "阳澄湖大闸蟹",
-            "风景名胜;风景名胜"
-        ));
+        assert!(is_non_nature_text("阳澄湖大闸蟹", "风景名胜;风景名胜"));
         assert!(!is_non_nature_text("阳澄湖", "风景名胜;湖泊"));
         assert!(!is_non_nature_text(
             "花桥中央公园",
             "体育休闲服务;公园广场;公园"
         ));
-        assert!(is_non_nature_text(
-            "花桥",
-            "地名地址信息;热点地名;热点地名"
-        ));
-        assert!(is_non_nature_text(
-            "千灯服务区",
-            "风景名胜;风景名胜"
-        ));
+        assert!(is_non_nature_text("花桥", "地名地址信息;热点地名;热点地名"));
+        assert!(is_non_nature_text("千灯服务区", "风景名胜;风景名胜"));
         assert!(is_non_nature_text(
             "陆家镇陆家社区碧湖苑地上停车场",
             "交通设施服务;停车场;公共停车场"
@@ -3827,6 +3828,38 @@ mod tests {
             read_district_streets_cache(&root, "320583").unwrap().len(),
             0
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn load_city_districts_without_key_returns_empty() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-no-key-districts-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let list = load_city_districts(&root, "", "320500").await.unwrap();
+        assert!(list.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn load_city_center_without_key_uses_pois() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-no-key-center-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let center = load_city_center(&root, "", "320500", Some([120.98, 31.38]))
+            .await
+            .unwrap();
+        assert_eq!(center, [120.98, 31.38]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

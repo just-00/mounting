@@ -195,6 +195,15 @@ impl Database {
         Ok(count > 0)
     }
 
+    pub fn list_cached_city_codes(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT city_code FROM poi")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter(|code| !code.is_empty())
+            .collect())
+    }
+
     pub fn get_pois_by_city(&self, city_code: &str) -> Result<Vec<PoiRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT p.poi_id, p.name, p.city_code, p.city_name, p.province_name, p.latitude, p.longitude,

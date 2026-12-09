@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
 import { LocateProvinceButton } from "../components/LocateProvinceButton";
 import type { AppConfig, ProvinceRef } from "../types";
 
@@ -18,8 +19,10 @@ export function Onboarding({ onComplete }: Props) {
   const [locateHint, setLocateHint] = useState("");
 
   useEffect(() => {
-    api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
-  }, []);
+    if (step !== 3) return;
+    const load = hasAmapKey(amapKey) ? api.getRegions() : api.getCachedRegions();
+    load.then((data) => setRegions(data.provinces)).catch(console.error);
+  }, [amapKey, step]);
 
   useEffect(() => {
     let cancelled = false;
@@ -139,8 +142,9 @@ export function Onboarding({ onComplete }: Props) {
             className="onboarding-key-input"
             value={amapKey}
             onChange={(e) => setAmapKey(e.target.value)}
-            placeholder="请输入Web服务+JS API Key"
+            placeholder="可留空，仅浏览已缓存数据"
           />
+          {!hasAmapKey(amapKey) ? <CacheOnlyHint compact /> : null}
           <div className="step-actions">
             <button className="btn" onClick={() => setStep(1)}>
               上一步
@@ -202,7 +206,11 @@ export function Onboarding({ onComplete }: Props) {
       {step === 4 && (
         <>
           <h3>步骤 4 / 4 · 完成</h3>
-          <p className="muted">进入应用后，将后台开始预拉 POI，并展示每日一景点。</p>
+          <p className="muted">
+            {hasAmapKey(amapKey)
+              ? "进入应用后，将后台开始预拉 POI，并展示每日一景点。"
+              : "进入应用后将浏览已缓存的景点和路线。填写高德 Key 后可在线拉取全部省市。"}
+          </p>
           <div className="step-actions">
             <button className="btn" onClick={() => setStep(3)}>
               上一步

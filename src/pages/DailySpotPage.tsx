@@ -14,10 +14,12 @@ function placeLabel(province: string, city: string, district: string) {
 }
 
 interface Props {
+  amapKey?: string;
   onOpenExplore?: (poi: PoiRecord, mode?: "poi" | "place") => void;
 }
 
-export function DailySpotPage({ onOpenExplore }: Props) {
+export function DailySpotPage({ amapKey = "", onOpenExplore }: Props) {
+  const cacheOnly = !amapKey.trim();
   const [data, setData] = useState<DailySpotResponse | null>(null);
   const [prefetchError, setPrefetchError] = useState<string | null>(null);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
@@ -39,7 +41,9 @@ export function DailySpotPage({ onOpenExplore }: Props) {
   const retry = async () => {
     setPrefetchError(null);
     try {
-      await api.startPoiPrefetch();
+      if (!cacheOnly) {
+        await api.startPoiPrefetch();
+      }
       await load();
     } catch (err) {
       setPrefetchError(String(err));
@@ -61,10 +65,12 @@ export function DailySpotPage({ onOpenExplore }: Props) {
       if (result.status === "error" && result.message) {
         setPrefetchError(result.message);
       }
-      try {
-        await api.ensurePoiPrefetch();
-      } catch (err) {
-        if (!cancelled) setPrefetchError(String(err));
+      if (!cacheOnly) {
+        try {
+          await api.ensurePoiPrefetch();
+        } catch (err) {
+          if (!cancelled) setPrefetchError(String(err));
+        }
       }
       if (cancelled) return;
       await load();
@@ -93,7 +99,7 @@ export function DailySpotPage({ onOpenExplore }: Props) {
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [load]);
+  }, [cacheOnly, load]);
 
   const waiting =
     !!data &&
@@ -132,7 +138,7 @@ export function DailySpotPage({ onOpenExplore }: Props) {
       setResolvedDistrict({ code: storedDistrictCode, name: storedDistrictName });
       return;
     }
-    if (poiLng == null || poiLat == null) return;
+    if (cacheOnly || poiLng == null || poiLat == null) return;
     let cancelled = false;
     api
       .resolveLocation(poiLng, poiLat)
@@ -147,7 +153,7 @@ export function DailySpotPage({ onOpenExplore }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [poiId, poiLat, poiLng, storedDistrictCode, storedDistrictName]);
+  }, [cacheOnly, poiId, poiLat, poiLng, storedDistrictCode, storedDistrictName]);
 
   if (!data) {
     return <div className="empty-state">加载中…</div>;

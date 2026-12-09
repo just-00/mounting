@@ -27,6 +27,7 @@ export const api = {
   completeOnboarding: (config: AppConfig) =>
     invoke<AppConfig>("complete_onboarding", { config }),
   getRegions: () => invoke<RegionsData>("get_regions"),
+  getCachedRegions: () => invoke<RegionsData>("get_cached_regions"),
   locateCurrentProvince: (
     amapKey?: string,
     longitude?: number,

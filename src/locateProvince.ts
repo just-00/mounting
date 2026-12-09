@@ -5,7 +5,21 @@ import {
   withTimeout,
 } from "./locateAttempts";
 
-export type GeoPoint = { longitude: number; latitude: number };
+export type GeoPoint = {
+  longitude: number;
+  latitude: number;
+  accuracyMeters?: number;
+  source?: "native" | "browser" | "city";
+};
+
+/** Network/IP city fixes are often 10–50km; do not treat them as a street-level pin. */
+export const COARSE_LOCATION_ACCURACY_M = 8_000;
+
+export function isCoarseExploreLocation(point: GeoPoint): boolean {
+  if (point.source === "city") return true;
+  const accuracy = point.accuracyMeters;
+  return typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy >= COARSE_LOCATION_ACCURACY_M;
+}
 
 
 function plugin(name: string): Promise<void> {
@@ -116,9 +130,11 @@ export function getBrowserCoordinates(): Promise<GeoPoint> {
           resolve({
             longitude: pos.coords.longitude,
             latitude: pos.coords.latitude,
+            accuracyMeters: pos.coords.accuracy,
+            source: "browser",
           }),
         (err) => reject(new Error(geolocationErrorMessage(err))),
-        { enableHighAccuracy: false, timeout: 3500, maximumAge: 5 * 60 * 1000 },
+        { enableHighAccuracy: true, timeout: 8_000, maximumAge: 0 },
       );
     }),
     LOCATE_TIMEOUTS_MS.browser,
@@ -136,11 +152,12 @@ export async function readExploreCoordinates(options: {
   let lastError: unknown = new Error("定位失败");
 
   try {
-    return await withTimeout(
+    const point = await withTimeout(
       options.getNativeLocation(),
       LOCATE_TIMEOUTS_MS.native,
       "系统定位",
     );
+    return { ...point, source: point.source ?? "native" };
   } catch (error) {
     lastError = error;
   }
@@ -148,7 +165,8 @@ export async function readExploreCoordinates(options: {
   if (shouldTryBrowserGeolocation(options.userAgent)) {
     try {
       const getBrowser = options.getBrowserLocation ?? getBrowserCoordinates;
-      return await withTimeout(getBrowser(), LOCATE_TIMEOUTS_MS.browser, "浏览器定位");
+      const point = await withTimeout(getBrowser(), LOCATE_TIMEOUTS_MS.browser, "浏览器定位");
+      return { ...point, source: point.source ?? "browser" };
     } catch (error) {
       lastError = error;
     }
@@ -163,7 +181,8 @@ export async function readExploreCoordinates(options: {
     const getAmap = options.getAmapLocation ?? locateAmapCityCoordinates;
     // CitySearch already has its own timeouts (script + plugin + IP city).
     // Wrapping again in 8s would expire during cold start while the JS API is still loading.
-    return await getAmap(amapKey);
+    const point = await getAmap(amapKey);
+    return { ...point, source: "city" };
   } catch (error) {
     lastError = error;
   }

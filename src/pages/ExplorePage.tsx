@@ -6,9 +6,14 @@ import { AmapView, type MapViewBounds } from "../components/AmapView";
 import { ExplorePoiItem } from "../components/ExplorePoiItem";
 import { ExploreQaPanel } from "../components/ExploreQaPanel";
 import { RouteCard } from "../components/RouteCard";
+import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
 import { Toast } from "../components/Toast";
 import { friendlyLocateError } from "../locateAttempts";
-import { geolocationErrorMessage, readExploreCoordinates } from "../locateProvince";
+import {
+  geolocationErrorMessage,
+  isCoarseExploreLocation,
+  readExploreCoordinates,
+} from "../locateProvince";
 import {
   classifyPoi,
   comparePoiPopularity,
@@ -184,7 +189,7 @@ function saveLocationConsentGranted() {
 
 function matchDistrictCode(list: DistrictRef[], preferred?: string | null) {
   if (preferred && list.some((item) => item.code === preferred)) return preferred;
-  return list[0]?.code ?? "";
+  return "";
 }
 
 function fallbackCity(provinces: ProvinceRef[]): RecentCity | null {
@@ -277,6 +282,7 @@ function poisCentroid(pois: PoiRecord[]): [number, number] | null {
 }
 
 export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
+  const cacheOnly = !hasAmapKey(config.amap_key);
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [provinceName, setProvinceName] = useState("");
   const [cityCode, setCityCode] = useState("");
@@ -333,6 +339,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   const selectedFocusIdRef = useRef<string | null>(null);
   const handledFocusTokenRef = useRef<number | null>(null);
   const locateRequestRef = useRef(0);
+  const districtLoadGenRef = useRef(0);
   const poiCacheRef = useRef(new Map<string, PoiRecord[]>());
   const routesRequestRef = useRef(0);
   const dismissToast = useCallback(() => setToast(null), []);
@@ -453,6 +460,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         queryMapPois(latest).catch(console.error);
         const lng = (latest.minLng + latest.maxLng) / 2;
         const lat = (latest.minLat + latest.maxLat) / 2;
+        if (cacheOnly) return;
         api
           .resolveLocation(lng, lat)
           .then(async (resolved) => {
@@ -476,7 +484,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           .catch(console.error);
       }, 400);
     },
-    [queryMapPois],
+    [cacheOnly, queryMapPois],
   );
 
   useEffect(() => {
@@ -553,8 +561,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [cityCode, queryMapPois, refreshPoisFromDb, scheduleMapPoiRefresh, schedulePoiRefresh]);
 
   useEffect(() => {
-    api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
-  }, []);
+    const load = cacheOnly ? api.getCachedRegions() : api.getRegions();
+    load.then((data) => setRegions(data.provinces)).catch(console.error);
+  }, [cacheOnly]);
 
   const cities = useMemo(
     () => regions.find((p) => p.name === provinceName)?.cities || [],
@@ -685,6 +694,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [kindCounts, poiKind]);
 
   useEffect(() => {
+    const gen = ++districtLoadGenRef.current;
     setPoiKind("all");
     setDistricts([]);
     setStreets([]);
@@ -703,6 +713,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       .then((list) => {
         if (cancelled) return;
         setDistricts(list);
+        if (gen !== districtLoadGenRef.current) return;
         const pending = pendingDistrictRef.current;
         pendingDistrictRef.current = null;
         setDistrictCode(matchDistrictCode(list, pending));
@@ -811,7 +822,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         const listPromise = api.getPoisByCity(code);
         const centerPromise = api.getCityCenter(code).catch(() => null);
         const district = pendingDistrictRef.current || districtCodeRef.current || undefined;
-        const ensurePromise = api.ensureCityPoi(code, false, false, district);
+        const ensurePromise = cacheOnly
+          ? Promise.resolve(0)
+          : api.ensureCityPoi(code, false, false, district);
 
         const list = validPois(await listPromise);
         if (cancelled) return;
@@ -859,13 +872,13 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [awaitingLocatedRegion, cityCode, locating]);
+  }, [awaitingLocatedRegion, cacheOnly, cityCode, locating]);
 
   useEffect(() => {
-    if (!cityCode || locating || awaitingLocatedRegion) return;
+    if (cacheOnly || !cityCode || locating || awaitingLocatedRegion) return;
     const district = pendingDistrictRef.current || districtCode || undefined;
     api.ensureCityPoi(cityCode, false, false, district).catch(console.error);
-  }, [awaitingLocatedRegion, cityCode, districtCode, locating]);
+  }, [awaitingLocatedRegion, cacheOnly, cityCode, districtCode, locating]);
 
   const loadRoutes = async (
     poi: PoiRecord,
@@ -976,7 +989,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   };
 
   const retryPoiLoad = async () => {
-    if (!cityCode) return;
+    if (!cityCode || cacheOnly) return;
     setPoiError(null);
     try {
       await api.ensureCityPoi(cityCode, true, false, districtCode || undefined);
@@ -1026,6 +1039,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       if (cityCodeRef.current === resolved.city_code) {
         if (districtsRef.current.length) {
           pendingDistrictRef.current = null;
+          districtLoadGenRef.current += 1;
           setDistrictCode(matchDistrictCode(districtsRef.current, resolved.district_code));
         }
         const sameDistrict =
@@ -1105,20 +1119,32 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       });
       const resolved = await api.resolveLocation(pos.longitude, pos.latitude);
       if (requestId !== locateRequestRef.current) return;
+      const coarse = isCoarseExploreLocation(pos);
+      const applied = coarse
+        ? { ...resolved, district_code: "", district_name: "", street_name: "" }
+        : resolved;
       const nextCenter: [number, number] = [pos.longitude, pos.latitude];
-      if (alreadyAtLocation(resolved, nextCenter)) {
+      if (!coarse && alreadyAtLocation(applied, nextCenter)) {
         setAwaitingRegion(false);
         setGpsSelected(true);
         return;
       }
       if (hadGps) beginLocateMove();
       setSelectedPoi(null);
-      setGpsCenter(nextCenter);
-      setGpsSelected(true);
+      if (coarse) {
+        setGpsCenter(null);
+        setGpsSelected(false);
+      } else {
+        setGpsCenter(nextCenter);
+        setGpsSelected(true);
+      }
       setCityCenter(nextCenter);
-      setCityCenterCode(resolved.city_code);
+      setCityCenterCode(applied.city_code);
       setRecenterToken(requestId);
-      applyResolvedLocation(resolved);
+      applyResolvedLocation(applied);
+      if (coarse) {
+        showToast("只定位到城市，未能获取精确位置。可再试一次，或手动选择区县。");
+      }
     } catch (err) {
       if (requestId !== locateRequestRef.current) return;
       const message = locationErrorMessage(err);
@@ -1175,6 +1201,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           setCityCode(poi.city_code);
         } else if (districtsRef.current.length) {
           pendingDistrictRef.current = null;
+          districtLoadGenRef.current += 1;
           setDistrictCode(matchDistrictCode(districtsRef.current, poi.district_code));
         }
         try {
@@ -1206,6 +1233,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         if (pendingFocusPoiRef.current?.poi_id !== poi.poi_id) return;
         pendingDistrictRef.current = null;
         pendingStreetRef.current = null;
+        districtLoadGenRef.current += 1;
         setDistrictCode("");
         setStreetName("");
         if (cityCodeRef.current !== poi.city_code) {
@@ -1224,8 +1252,20 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [applyFocusPoi, focusPoi]);
 
   useEffect(() => {
+    if (!cacheOnly || !regions.length) return;
+    if (pendingFocusPoiRef.current) return;
+    if (provinceName && !regions.some((p) => p.name === provinceName)) {
+      applyFallbackCity(regions);
+    }
+  }, [applyFallbackCity, cacheOnly, provinceName, regions]);
+
+  useEffect(() => {
     if (!active || !regions.length) return;
     if (pendingFocusPoiRef.current) return;
+    if (cacheOnly) {
+      if (!cityCodeRef.current) applyFallbackCity(regions);
+      return;
+    }
     if (isLocationConsentGranted()) {
       if (locatingRef.current) return;
       if (gpsCenterRef.current) {
@@ -1240,7 +1280,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       return;
     }
     setShowConsentDialog(true);
-  }, [active, applyFallbackCity, refreshPoisFromDb, regions, sessionDenied]);
+  }, [active, applyFallbackCity, cacheOnly, refreshPoisFromDb, regions, sessionDenied]);
 
   useEffect(() => {
     if (active) return;
@@ -1257,6 +1297,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     setProvinceName(city.provinceName);
     setStreetName("");
     if (cityCodeRef.current === city.code && districtsRef.current.length) {
+      districtLoadGenRef.current += 1;
       setDistrictCode(matchDistrictCode(districtsRef.current));
     } else {
       setCityCode(city.code);
@@ -1286,6 +1327,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   return (
     <div className="explore-page">
       {toast && <Toast key={toast.id} text={toast.text} onDone={dismissToast} />}
+      {cacheOnly ? <CacheOnlyHint /> : null}
       <div className="explore-toolbar">
         <select
           className="explore-filter"
@@ -1349,6 +1391,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
             pendingStreetRef.current = null;
             setAwaitingRegion(false);
             setGpsCenter(null);
+            districtLoadGenRef.current += 1;
             setDistrictCode(e.target.value);
             setStreetName("");
           }}
@@ -1463,15 +1506,17 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           }}
         >
           {poiError}
-          <button className="btn" style={{ marginLeft: 12 }} onClick={retryPoiLoad}>
-            重新拉取
-          </button>
+          {!cacheOnly ? (
+            <button className="btn" style={{ marginLeft: 12 }} onClick={retryPoiLoad}>
+              重新拉取
+            </button>
+          ) : null}
         </div>
       )}
 
       <div className="explore-grid">
         <div className="explore-map-wrap">
-            {config.amap_key ? (
+            {!cacheOnly ? (
             <AmapView
               amapKey={config.amap_key}
               center={center}
@@ -1491,7 +1536,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
             />
             ) : (
               <div className="map-container card empty-state">
-                请先在设置中配置高德 API Key
+                未配置高德 API Key，地图不可用。下方仍可浏览已缓存景点。
               </div>
             )}
             {!cityCode || poiListHidden ? (
@@ -1518,8 +1563,11 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           <div className="sub-tabs explore-panel-tabs">
             <button
               type="button"
-              className={`tab-button ${panelTab === "list" ? "active" : ""}`}
-              onClick={() => setPanelTab("list")}
+              className={`tab-button ${panelTab === "list" && !selectedPoi ? "active" : ""}`}
+              onClick={() => {
+                setPanelTab("list");
+                if (selectedPoi) clearPoi();
+              }}
             >
               列表
             </button>
@@ -1667,22 +1715,28 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                   {!routes.length && !loadingRoutes && (
                     <div className="empty-state">
                       <p>
-                        {Object.keys(errors).length
-                          ? "未能从路线平台获取结果"
-                          : "暂无匹配的徒步路线"}
+                        {cacheOnly
+                          ? "当前没有该景点的缓存路线"
+                          : Object.keys(errors).length
+                            ? "未能从路线平台获取结果"
+                            : "暂无匹配的徒步路线"}
                       </p>
                       <p className="muted" style={{ fontSize: "0.9rem", marginTop: 8 }}>
-                        {Object.keys(errors).length
-                          ? "这不代表该地点一定没有路线，可能是两步路暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
-                          : "可尝试重新搜索，或到「路线」页用更宽泛的关键词搜索。"}
+                        {cacheOnly
+                          ? "填写高德 API Key 后可在线搜索两步路路线。"
+                          : Object.keys(errors).length
+                            ? "这不代表该地点一定没有路线，可能是两步路暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
+                            : "可尝试重新搜索，或到「路线」页用更宽泛的关键词搜索。"}
                       </p>
-                      <button
-                        className="btn"
-                        style={{ marginTop: 12 }}
-                        onClick={() => loadRoutes(selectedPoi, true)}
-                      >
-                        重新搜索
-                      </button>
+                      {!cacheOnly ? (
+                        <button
+                          className="btn"
+                          style={{ marginTop: 12 }}
+                          onClick={() => loadRoutes(selectedPoi, true)}
+                        >
+                          重新搜索
+                        </button>
+                      ) : null}
                     </div>
                   )}
                 </div>
@@ -1718,7 +1772,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                     ? "当前街道暂无景点数据"
                     : districtCode
                       ? "当前区县暂无景点数据"
-                      : "当前城市暂无景点数据"}
+                      : cacheOnly
+                        ? "当前城市没有缓存景点"
+                        : "当前城市暂无景点数据"}
                 </div>
               )}
             </>

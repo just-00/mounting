@@ -1,5 +1,6 @@
 use crate::models::{ProvinceRef, RegionsData};
 use anyhow::{Context, Result};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
@@ -29,6 +30,10 @@ impl Regions {
 
     pub fn data(&self) -> &RegionsData {
         &self.data
+    }
+
+    pub fn filtered_by_city_codes(&self, city_codes: &HashSet<String>) -> RegionsData {
+        filter_regions_by_city_codes(&self.data, city_codes)
     }
 
     #[cfg(test)]
@@ -141,6 +146,37 @@ impl Regions {
                 || trim_city_suffix(&item.name) == query_city
         })?;
         Some((province.name.clone(), city.code.clone(), city.name.clone()))
+    }
+}
+
+pub fn filter_regions_by_city_codes(
+    data: &RegionsData,
+    city_codes: &HashSet<String>,
+) -> RegionsData {
+    let provinces = data
+        .provinces
+        .iter()
+        .filter_map(|province| {
+            let cities = province
+                .cities
+                .iter()
+                .filter(|city| city_codes.contains(&city.code))
+                .cloned()
+                .collect::<Vec<_>>();
+            if cities.is_empty() {
+                None
+            } else {
+                Some(ProvinceRef {
+                    code: province.code.clone(),
+                    name: province.name.clone(),
+                    cities,
+                })
+            }
+        })
+        .collect();
+    RegionsData {
+        version: data.version.clone(),
+        provinces,
     }
 }
 
@@ -287,5 +323,24 @@ mod tests {
         assert_eq!(province, "北京市");
         assert_eq!(code, "110100");
         assert_eq!(name, "北京市");
+    }
+
+    #[test]
+    fn filter_regions_keeps_cached_cities_and_drops_empty_provinces() {
+        let data = sample().data().clone();
+        let mut codes = HashSet::new();
+        codes.insert("440300".into());
+        let filtered = filter_regions_by_city_codes(&data, &codes);
+        assert_eq!(filtered.provinces.len(), 1);
+        assert_eq!(filtered.provinces[0].name, "广东省");
+        assert_eq!(filtered.provinces[0].cities.len(), 1);
+        assert_eq!(filtered.provinces[0].cities[0].name, "深圳市");
+    }
+
+    #[test]
+    fn filter_regions_empty_when_no_cached_cities() {
+        let data = sample().data().clone();
+        let filtered = filter_regions_by_city_codes(&data, &HashSet::new());
+        assert!(filtered.provinces.is_empty());
     }
 }
