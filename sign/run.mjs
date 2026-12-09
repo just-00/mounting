@@ -43,13 +43,21 @@ function isBlockedBody(body) {
   );
 }
 
-function installBrowserMocks(hostname = "localhost") {
-  class Window {}
+export function installBrowserMocks(hostname = "localhost") {
+  // sign_v1 keeps JS Window objects on the wasm-bindgen heap. Replacing the
+  // Window constructor on a later call makes `instanceof Window` fail and the
+  // WASM traps with RuntimeError: unreachable — which is what happens after
+  // Playwright refreshes cookies and search retries in the same process.
+  if (typeof globalThis.Window !== "function") {
+    class Window {}
+    globalThis.Window = Window;
+  }
 
-  const windowObj = new Window();
+  const WindowCtor = globalThis.Window;
+  const windowObj =
+    globalThis.window instanceof WindowCtor ? globalThis.window : new WindowCtor();
   windowObj.location = { hostname };
 
-  globalThis.Window = Window;
   globalThis.window = windowObj;
   globalThis.self = windowObj;
 
@@ -239,6 +247,7 @@ export async function fetchCookiesFromBrowser(options = {}) {
 
     const cookies = await waitForReadySession(context, page, timeoutMs);
     log("got ready session with sl_jwt cookies");
+    markCookiesRefreshedByBrowser();
     return cookies;
   } finally {
     await context.close();
@@ -571,13 +580,26 @@ async function runSignTest(keyword = "西湖", page = 1, firstFindPageTime = "",
     parentId: "",
   });
 
-  let result = sign_v1(params);
+  let result;
+  try {
+    result = sign_v1(params);
+  } catch (err) {
+    throw new Error(formatSidecarError(err));
+  }
   if (typeof result === "string") {
     result = JSON.parse(result);
   }
   log("input:", params);
   log("sign_v1 result:", result);
   return { params, result };
+}
+
+function formatSidecarError(err) {
+  const message = String(err?.message || err);
+  if (err?.name === "RuntimeError" || /unreachable/i.test(message)) {
+    return "两步路签名失败，请重试搜索";
+  }
+  return message;
 }
 
 function parsePagination(html, fallbackPage = 1) {
@@ -604,12 +626,208 @@ function parsePagination(html, fallbackPage = 1) {
 }
 
 function isSessionExpired(status, body) {
-  return status === 403 || isBlockedBody(body);
+  return status === 401 || status === 403 || status === 419 || status === 468 || isBlockedBody(body);
+}
+
+function cookieRefreshLockPath() {
+  return path.join(cookieDir, ".refresh.lock");
+}
+
+function browserRefreshStampPath() {
+  return path.join(cookieDir, ".browser-refreshed");
+}
+
+function markCookiesRefreshedByBrowser() {
+  fs.writeFileSync(browserRefreshStampPath(), String(Date.now()), "utf8");
+}
+
+function cookiesFreshlyRefreshed(maxAgeMs = 20_000) {
+  try {
+    const stamped = Number(fs.readFileSync(browserRefreshStampPath(), "utf8"));
+    if (!Number.isFinite(stamped) || Date.now() - stamped > maxAgeMs) return null;
+  } catch {
+    return null;
+  }
+  const cached = loadCookies();
+  if (!cached?.length || !pickJwtCookies(cached).ready) return null;
+  return cached;
+}
+
+async function acquireCookieRefreshLock(timeoutMs = 180_000) {
+  const file = cookieRefreshLockPath();
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      fs.writeFileSync(file, `${process.pid}\n${Date.now()}`, { flag: "wx" });
+      return true;
+    } catch {
+      try {
+        const age = Date.now() - fs.statSync(file).mtimeMs;
+        if (age > timeoutMs) {
+          fs.unlinkSync(file);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      const fresh = cookiesFreshlyRefreshed();
+      if (fresh) {
+        log("cookies were refreshed by another process");
+        return false;
+      }
+      log("another process is refreshing cookies, waiting...");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  return false;
+}
+
+function releaseCookieRefreshLock() {
+  const file = cookieRefreshLockPath();
+  try {
+    const owner = fs.readFileSync(file, "utf8").split("\n")[0]?.trim();
+    if (!owner || owner === String(process.pid)) {
+      fs.unlinkSync(file);
+    }
+  } catch {}
+}
+
+async function refreshCookiesViaBrowser() {
+  const acquired = await acquireCookieRefreshLock();
+  try {
+    const fresh = cookiesFreshlyRefreshed();
+    if (fresh) return fresh;
+    if (!acquired) {
+      const cached = loadCookies();
+      if (cached?.length && pickJwtCookies(cached).ready) {
+        log("using cookies after waiting for another refresh");
+        return cached;
+      }
+    }
+    return await fetchCookiesFromBrowser();
+  } finally {
+    if (acquired) releaseCookieRefreshLock();
+  }
+}
+
+function absoluteTrackUrl(url) {
+  const trimmed = String(url ?? "").trim();
+  if (!trimmed) {
+    throw new Error("缺少轨迹详情链接");
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("/")) {
+    return `https://www.2bulu.com${trimmed}`;
+  }
+  return `https://www.2bulu.com/track/${trimmed.replace(/^track\//, "")}`;
+}
+
+async function withSessionCookies(options, requestFn) {
+  const refreshCookies = options.refreshCookies ?? false;
+  const autoRefreshCookies = options.autoRefreshCookies ?? true;
+
+  let cookiesRefreshed = refreshCookies;
+  let cookies;
+  try {
+    cookies = await ensureCookies({
+      refresh: refreshCookies,
+      fetchIfMissing: refreshCookies || autoRefreshCookies,
+    });
+  } catch (err) {
+    if (!autoRefreshCookies) throw err;
+    log("cookie unavailable, opening browser:", err.message);
+    cookies = await refreshCookiesViaBrowser();
+    cookiesRefreshed = true;
+  }
+
+  let response = await requestFn(cookies);
+  if (isSessionExpired(response.status, response.body)) {
+    if (!autoRefreshCookies && !refreshCookies) {
+      throw new Error("两步路会话已过期，请重新导入 Cookie");
+    }
+    log("session expired, refreshing cookies via browser...");
+    cookies = await refreshCookiesViaBrowser();
+    cookiesRefreshed = true;
+    log("retrying request with refreshed cookies...");
+    response = await requestFn(cookies);
+    if (isSessionExpired(response.status, response.body)) {
+      throw new Error("两步路会话刷新后仍失败，请在弹出的浏览器窗口完成验证后重试");
+    }
+  }
+
+  return { ...response, cookies_refreshed: cookiesRefreshed };
+}
+
+export async function fetchTrackPage(url, cookies) {
+  const cookieHeader = cookiesToHeader(cookies);
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.8",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      Cookie: cookieHeader,
+      Pragma: "no-cache",
+      Referer: SEARCH_PAGE_URL,
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-User": "?1",
+      "Upgrade-Insecure-Requests": "1",
+      "User-Agent": USER_AGENT,
+      "sec-ch-ua":
+        '"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"',
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+    },
+  });
+
+  const text = await res.text();
+  const setCookies = res.headers.getSetCookie?.() ?? [];
+  const nextCookies = mergeResponseCookies(cookies, res);
+  if (setCookies.length) {
+    saveCookies(nextCookies);
+    log(
+      "cookies refreshed from Set-Cookie:",
+      setCookies.map((line) => line.split(";")[0]).join(", "),
+    );
+  }
+
+  log("detail status:", res.status, res.statusText);
+  if (!jsonMode) {
+    log("body:", text.slice(0, 500) + (text.length > 500 ? "..." : ""));
+  }
+  return { status: res.status, body: text, cookies: nextCookies };
+}
+
+export async function runDetailFlow(url, options = {}) {
+  const target = absoluteTrackUrl(url);
+  const response = await withSessionCookies(options, (cookies) => fetchTrackPage(target, cookies));
+
+  if (response.status !== 200) {
+    throw new Error(`两步路详情失败: HTTP ${response.status}`);
+  }
+  if (isLoginRequiredBody(response.body)) {
+    throw new Error("两步路详情需要登录，请重新导入 Cookie");
+  }
+
+  if (options.json) {
+    emitJson({
+      ok: true,
+      status: response.status,
+      body: response.body,
+      cookies_refreshed: response.cookies_refreshed,
+    });
+  }
+
+  return response;
 }
 
 export async function runSearchFlow(keyword = "西湖", options = {}) {
-  const refreshCookies = options.refreshCookies ?? false;
-  const autoRefreshCookies = options.autoRefreshCookies ?? true;
   const page = options.page ?? 1;
   const resetSession = options.resetSession ?? false;
   const sortType = normalizeSortType(options.sortType);
@@ -646,37 +864,7 @@ export async function runSearchFlow(keyword = "西湖", options = {}) {
     return searchTrack(params, result, cookies);
   }
 
-  async function loadCookies() {
-    return ensureCookies({
-      refresh: refreshCookies,
-      fetchIfMissing: refreshCookies || autoRefreshCookies,
-    });
-  }
-
-  let cookiesRefreshed = refreshCookies;
-  let cookies;
-  try {
-    cookies = await loadCookies();
-  } catch (err) {
-    if (!autoRefreshCookies) throw err;
-    log("cookie unavailable, opening browser:", err.message);
-    cookies = await fetchCookiesFromBrowser();
-    cookiesRefreshed = true;
-  }
-  let response = await searchOnce(cookies);
-
-  if (isSessionExpired(response.status, response.body)) {
-    if (!autoRefreshCookies && !refreshCookies) {
-      throw new Error("两步路会话已过期，请重新导入 Cookie");
-    }
-    log("session expired, refreshing cookies via browser...");
-    cookies = await fetchCookiesFromBrowser();
-    cookiesRefreshed = true;
-    response = await searchOnce(cookies);
-    if (isSessionExpired(response.status, response.body)) {
-      throw new Error("两步路会话刷新后仍失败，请在弹出的浏览器窗口完成验证后重试");
-    }
-  }
+  const response = await withSessionCookies(options, searchOnce);
 
   if (response.status !== 200) {
     throw new Error(`两步路搜索失败: HTTP ${response.status}`);
@@ -701,7 +889,7 @@ export async function runSearchFlow(keyword = "西湖", options = {}) {
       status: response.status,
       body: response.body,
       pagination,
-      cookies_refreshed: cookiesRefreshed,
+      cookies_refreshed: response.cookies_refreshed,
     });
   }
 
@@ -821,6 +1009,19 @@ async function main() {
     return;
   }
 
+  if (command === "detail") {
+    const url = positional[1];
+    if (!url) {
+      throw new Error("usage: node sign/run.mjs detail [--json] [--cookies-dir DIR] <track-url>");
+    }
+    await runDetailFlow(url, {
+      refreshCookies,
+      json: useJson,
+      autoRefreshCookies,
+    });
+    return;
+  }
+
   if (command === "search-browser") {
     const keyword = positional[1] ?? "西湖";
     const { params, result } = await runSignTest(keyword, 1, "");
@@ -834,10 +1035,14 @@ async function main() {
 const isCli = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isCli) {
   main().catch((err) => {
+    const message = formatSidecarError(err);
     if (jsonMode) {
-      emitJson({ ok: false, error: err?.message || String(err) });
+      emitJson({ ok: false, error: message });
     } else {
-      console.error(err);
+      console.error(message);
+      if (err?.stack && message !== String(err?.message || err)) {
+        console.error(err);
+      }
     }
     process.exit(1);
   });

@@ -1,10 +1,36 @@
 use crate::db::Database;
 use crate::models::{DailySpotResponse, RecommendationConfig};
-use crate::poi::{filter_primary_pois, is_prefetch_running, last_prefetch_error, normalize_poi_cover};
+use crate::poi::{
+    filter_primary_pois, is_prefetch_running, last_prefetch_error, normalize_poi_cover,
+};
 use crate::regions::Regions;
 use anyhow::Result;
 use chrono::Local;
 use sha2::{Digest, Sha256};
+
+/// Daily recommendation only needs a small pool. Prefetch on that path
+/// stops once the candidate set exceeds this many primary POIs.
+pub const DAILY_PREFETCH_ENOUGH_POIS: usize = 10;
+
+pub fn daily_candidate_pool_enough(count: usize) -> bool {
+    count > DAILY_PREFETCH_ENOUGH_POIS
+}
+
+pub fn daily_candidate_count(
+    db: &Database,
+    regions: &Regions,
+    recommendation: &RecommendationConfig,
+) -> Result<usize> {
+    let city_codes = resolve_city_codes(regions, recommendation);
+    let mut count = 0usize;
+    for code in city_codes {
+        count += filter_primary_pois(db.get_pois_by_city(&code)?).len();
+        if daily_candidate_pool_enough(count) {
+            return Ok(count);
+        }
+    }
+    Ok(count)
+}
 
 pub fn resolve_city_codes(regions: &Regions, recommendation: &RecommendationConfig) -> Vec<String> {
     regions
@@ -109,4 +135,16 @@ fn deterministic_index(date: &str, region_snapshot: &str, len: usize) -> usize {
         value = (value << 8) | (*b as u64);
     }
     (value as usize) % len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_prefetch_stops_once_pool_exceeds_ten() {
+        assert!(!daily_candidate_pool_enough(0));
+        assert!(!daily_candidate_pool_enough(10));
+        assert!(daily_candidate_pool_enough(11));
+    }
 }

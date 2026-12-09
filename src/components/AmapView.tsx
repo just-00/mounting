@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { classifyPoi, getSpotKindOption } from "../poiKind";
+import { classifyPoi, getSpotKindOption, validPois } from "../poiKind";
 import type { PoiRecord } from "../types";
 
 declare global {
@@ -9,24 +9,29 @@ declare global {
   }
 }
 
+export type MapViewBounds = {
+  minLng: number;
+  minLat: number;
+  maxLng: number;
+  maxLat: number;
+};
+
 interface Props {
   amapKey: string;
   center: [number, number];
   zoom?: number;
+  recenterToken?: number;
+  userLocation?: [number, number] | null;
+  userLocationSelected?: boolean;
   pois: PoiRecord[];
   selectedPoiId?: string | null;
   onSelectPoi: (poi: PoiRecord) => void;
+  onSelectUserLocation?: () => void;
   onClearPoi?: () => void;
+  onViewChange?: (bounds: MapViewBounds, center: [number, number], zoom: number) => void;
 }
 
-function validPois(pois: PoiRecord[]) {
-  return pois.filter((poi) => poi.latitude !== 0 || poi.longitude !== 0);
-}
-
-function poisForMap(
-  pois: PoiRecord[],
-  selectedPoiId?: string | null,
-) {
+function poisForMap(pois: PoiRecord[], selectedPoiId?: string | null) {
   const mapped = validPois(pois);
   if (selectedPoiId && !mapped.some((poi) => poi.poi_id === selectedPoiId)) {
     const selected = validPois(pois).find((poi) => poi.poi_id === selectedPoiId);
@@ -51,26 +56,84 @@ function safeMapCall(fn: () => void) {
   }
 }
 
+function containerHasSize(el: HTMLElement) {
+  return el.clientWidth >= 16 && el.clientHeight >= 16;
+}
+
+let amapLoader: Promise<void> | null = null;
+
+export function preloadAmapScript(amapKey: string) {
+  return loadAmapScript(amapKey);
+}
+
+function loadAmapScript(amapKey: string) {
+  if (!amapKey) return Promise.resolve();
+  if (window.AMap) return Promise.resolve();
+  if (amapLoader) return amapLoader;
+  amapLoader = new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.async = true;
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${amapKey}`;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      amapLoader = null;
+      reject(new Error("高德地图加载失败"));
+    };
+    document.head.appendChild(script);
+  });
+  return amapLoader;
+}
+
+function readMapView(map: any): { bounds: MapViewBounds; center: [number, number]; zoom: number } | null {
+  const bounds = map.getBounds?.();
+  const mapCenter = map.getCenter?.();
+  if (!bounds || !mapCenter) return null;
+  const sw = bounds.getSouthWest?.();
+  const ne = bounds.getNorthEast?.();
+  if (!sw || !ne) return null;
+  return {
+    bounds: {
+      minLng: Number(sw.lng),
+      minLat: Number(sw.lat),
+      maxLng: Number(ne.lng),
+      maxLat: Number(ne.lat),
+    },
+    center: [Number(mapCenter.lng), Number(mapCenter.lat)],
+    zoom: Number(map.getZoom?.() ?? 11),
+  };
+}
+
 export function AmapView({
   amapKey,
   center,
   zoom = 11,
+  recenterToken = 0,
+  userLocation = null,
+  userLocationSelected = false,
   pois,
   selectedPoiId,
   onSelectPoi,
+  onSelectUserLocation,
   onClearPoi,
+  onViewChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
+  const userMarkerRef = useRef<any>(null);
   const onSelectPoiRef = useRef(onSelectPoi);
+  const onSelectUserLocationRef = useRef(onSelectUserLocation);
   const onClearPoiRef = useRef(onClearPoi);
+  const onViewChangeRef = useRef(onViewChange);
   const markerClickRef = useRef(false);
-  const lastViewRef = useRef<{
+  const lastPropsRef = useRef<{
     center: [number, number];
     zoom: number;
     selectedPoiId?: string | null;
-  }>({ center, zoom, selectedPoiId: undefined });
+    recenterToken: number;
+  }>({ center, zoom, selectedPoiId: undefined, recenterToken: 0 });
+  const ignoringViewRef = useRef(false);
+  const markerKeyRef = useRef("");
   const [mapReady, setMapReady] = useState(false);
 
   useEffect(() => {
@@ -78,14 +141,38 @@ export function AmapView({
   }, [onSelectPoi]);
 
   useEffect(() => {
+    onSelectUserLocationRef.current = onSelectUserLocation;
+  }, [onSelectUserLocation]);
+
+  useEffect(() => {
     onClearPoiRef.current = onClearPoi;
   }, [onClearPoi]);
 
-  const syncMap = useCallback(() => {
+  useEffect(() => {
+    onViewChangeRef.current = onViewChange;
+  }, [onViewChange]);
+
+  const applyCamera = useCallback(
+    (nextZoom: number, nextCenter: [number, number]) => {
+      const map = mapRef.current;
+      if (!map) return;
+      ignoringViewRef.current = true;
+      safeMapCall(() => map.setZoomAndCenter(nextZoom, nextCenter));
+      window.setTimeout(() => {
+        ignoringViewRef.current = false;
+      }, 120);
+    },
+    [],
+  );
+
+  const updateMarkers = useCallback(() => {
     const map = mapRef.current;
     if (!mapReady || !map || !window.AMap) return;
 
     const visiblePois = poisForMap(pois, selectedPoiId);
+    const markerKey = `${selectedPoiId ?? ""}|${visiblePois.map((poi) => poi.poi_id).join(",")}`;
+    if (markerKeyRef.current === markerKey) return;
+    markerKeyRef.current = markerKey;
     safeMapCall(() => {
       markersRef.current.forEach((marker) => marker.setMap(null));
       markersRef.current = visiblePois.map((poi) => {
@@ -108,74 +195,141 @@ export function AmapView({
         marker.setMap(map);
         return marker;
       });
-
-      const last = lastViewRef.current;
-      const centerChanged =
-        last.center[0] !== center[0] || last.center[1] !== center[1];
-      const zoomChanged = last.zoom !== zoom;
-      const selectedChanged = last.selectedPoiId !== selectedPoiId;
-
-      if (selectedPoiId && selectedChanged) {
-        const selected = visiblePois.find((poi) => poi.poi_id === selectedPoiId);
-        if (selected) {
-          map.setZoomAndCenter(13, [selected.longitude, selected.latitude]);
-        }
-      } else if (centerChanged || zoomChanged || last.selectedPoiId === undefined) {
-        map.setZoomAndCenter(zoom, center);
-      }
-
-      lastViewRef.current = { center, zoom, selectedPoiId };
-      map.resize();
     });
-  }, [mapReady, pois, center, selectedPoiId, zoom]);
+  }, [mapReady, pois, selectedPoiId]);
 
   useEffect(() => {
-    if (!amapKey || !containerRef.current) return;
+    updateMarkers();
+  }, [updateMarkers]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map || !window.AMap) return;
+    safeMapCall(() => {
+      if (userMarkerRef.current) {
+        userMarkerRef.current.setMap(null);
+        userMarkerRef.current = null;
+      }
+      if (!userLocation) return;
+      const marker = new window.AMap.Marker({
+        position: userLocation,
+        title: "当前位置",
+        offset: new window.AMap.Pixel(-13, -32),
+        zIndex: userLocationSelected ? 160 : 140,
+        cursor: "pointer",
+        content: `<div class="user-location-marker${userLocationSelected ? " is-selected" : ""}"><img class="user-location-pin" src="https://webapi.amap.com/theme/v1.3/markers/n/mark_b.png" alt=""><span class="poi-label">当前位置</span></div>`,
+      });
+      marker.on("click", () => {
+        markerClickRef.current = true;
+        onSelectUserLocationRef.current?.();
+        window.setTimeout(() => {
+          markerClickRef.current = false;
+        }, 50);
+      });
+      marker.setMap(map);
+      userMarkerRef.current = marker;
+    });
+  }, [mapReady, userLocation, userLocationSelected]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+
+    const last = lastPropsRef.current;
+    const recenterChanged = last.recenterToken !== recenterToken;
+    if (recenterChanged) {
+      const mapCenter = map.getCenter?.();
+      const mapZoom = Number(map.getZoom?.() ?? zoom);
+      const alreadyThere =
+        mapCenter &&
+        Math.abs(Number(mapCenter.lng) - center[0]) < 0.0004 &&
+        Math.abs(Number(mapCenter.lat) - center[1]) < 0.0004 &&
+        Math.abs(mapZoom - zoom) < 0.15;
+      if (!alreadyThere) applyCamera(zoom, center);
+    }
+    lastPropsRef.current = { center, zoom, selectedPoiId, recenterToken };
+  }, [applyCamera, center, mapReady, recenterToken, selectedPoiId, zoom]);
+
+  useEffect(() => {
+    if (!amapKey) return;
+    const container = containerRef.current;
+    if (!container) return;
 
     let cancelled = false;
     let readyTimer: number | undefined;
+    let creating = false;
+    let lastSize = { width: 0, height: 0 };
 
-    const ensureMap = async () => {
-      if (!window.AMap) {
-        await new Promise<void>((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = `https://webapi.amap.com/maps?v=2.0&key=${amapKey}`;
-          script.onload = () => resolve();
-          script.onerror = () => reject(new Error("高德地图加载失败"));
-          document.head.appendChild(script);
-        });
-      }
-      if (cancelled || !containerRef.current) return;
-
-      if (!mapRef.current) {
-        const map = new window.AMap.Map(containerRef.current, {
+    const createMap = async () => {
+      if (cancelled || mapRef.current || creating || !containerHasSize(container)) return;
+      creating = true;
+      try {
+        await loadAmapScript(amapKey);
+        if (cancelled || mapRef.current || !containerHasSize(container) || !window.AMap) return;
+        const map = new window.AMap.Map(container, {
           zoom,
           center,
           viewMode: "2D",
+          features: ["bg", "road", "building"],
+          animateEnable: false,
+          jogEnable: false,
+          pitchEnable: false,
+          rotateEnable: false,
+          buildingAnimation: false,
+          showIndoorMap: false,
         });
         mapRef.current = map;
+        lastPropsRef.current = { center, zoom, selectedPoiId: undefined, recenterToken: 0 };
         const markReady = () => {
           if (!cancelled) setMapReady(true);
         };
         map.on("complete", markReady);
         readyTimer = window.setTimeout(markReady, 800);
-      } else if (!cancelled) {
-        setMapReady(true);
+      } catch (err) {
+        console.error("[AmapView]", err);
+      } finally {
+        creating = false;
       }
     };
 
-    ensureMap().catch(console.error);
+    const observer = new ResizeObserver(() => {
+      if (!mapRef.current) {
+        void createMap();
+        return;
+      }
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (width === lastSize.width && height === lastSize.height) return;
+      lastSize = { width, height };
+      if (ignoringViewRef.current) return;
+      safeMapCall(() => mapRef.current.resize());
+    });
+    observer.observe(container);
+    void createMap();
+
     return () => {
       cancelled = true;
+      observer.disconnect();
       if (readyTimer !== undefined) {
         window.clearTimeout(readyTimer);
       }
+      markersRef.current.forEach((marker) => {
+        safeMapCall(() => marker.setMap(null));
+      });
+      markersRef.current = [];
+      markerKeyRef.current = "";
+      if (userMarkerRef.current) {
+        safeMapCall(() => userMarkerRef.current.setMap(null));
+        userMarkerRef.current = null;
+      }
+      if (mapRef.current) {
+        const map = mapRef.current;
+        mapRef.current = null;
+        safeMapCall(() => map.destroy());
+      }
+      setMapReady(false);
     };
   }, [amapKey]);
-
-  useEffect(() => {
-    syncMap();
-  }, [syncMap]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -188,23 +342,22 @@ export function AmapView({
       }
       onClearPoiRef.current?.();
     };
+    const emitView = () => {
+      if (ignoringViewRef.current) return;
+      const view = readMapView(map);
+      if (!view) return;
+      onViewChangeRef.current?.(view.bounds, view.center, view.zoom);
+    };
     map.on("click", onMapClick);
+    map.on("moveend", emitView);
+    map.on("zoomend", emitView);
+    emitView();
     return () => {
       map.off("click", onMapClick);
+      map.off("moveend", emitView);
+      map.off("zoomend", emitView);
     };
   }, [mapReady]);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    const map = mapRef.current;
-    if (!container || !map || !mapReady) return;
-
-    const observer = new ResizeObserver(() => {
-      safeMapCall(() => map.resize());
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [amapKey, mapReady]);
 
   if (!amapKey) {
     return (

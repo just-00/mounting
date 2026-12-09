@@ -19,12 +19,23 @@ pub struct RouteProviderConfig {
     pub enabled: bool,
 }
 
+pub fn default_app_name() -> String {
+    "走山".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub version: u32,
+    #[serde(default = "default_app_name")]
     pub app_name: String,
     pub storage_root: Option<String>,
     pub amap_key: String,
+    #[serde(default)]
+    pub llm_api_key: String,
+    #[serde(default)]
+    pub llm_base_url: String,
+    #[serde(default)]
+    pub llm_model: String,
     pub onboarding_complete: bool,
     pub tabs: Vec<TabConfig>,
     pub recommendation: RecommendationConfig,
@@ -42,6 +53,17 @@ pub struct DistrictRef {
     pub code: String,
     pub name: String,
     pub center: [f64; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedLocation {
+    pub province_name: String,
+    pub city_code: String,
+    pub city_name: String,
+    pub district_code: String,
+    pub district_name: String,
+    #[serde(default)]
+    pub street_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,8 +91,27 @@ pub struct PoiRecord {
     pub address: String,
     pub types: String,
     pub cover_url: String,
+    #[serde(default)]
+    pub parent_id: String,
+    #[serde(default)]
+    pub scenic_level: String,
+    #[serde(default)]
+    pub rating: String,
+    #[serde(default)]
+    pub open_time: String,
+    #[serde(default)]
+    pub tel: String,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub district_code: String,
+    #[serde(default)]
+    pub district_name: String,
+    #[serde(default)]
     pub favorited: bool,
+    #[serde(default)]
     pub visited: bool,
+    #[serde(default)]
     pub spot_id: Option<String>,
 }
 
@@ -108,6 +149,50 @@ pub struct NormalizedRoute {
     pub favorited: bool,
     pub visited: bool,
     pub route_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteDetailStat {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteWaypoint {
+    pub name: String,
+    #[serde(default)]
+    pub distance: Option<String>,
+    #[serde(default)]
+    pub recorded_at: Option<String>,
+    #[serde(default)]
+    pub photo_url: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteDetail {
+    pub route: NormalizedRoute,
+    #[serde(default)]
+    pub track_no: Option<String>,
+    #[serde(default)]
+    pub activity_type: Option<String>,
+    #[serde(default)]
+    pub moving_duration: Option<String>,
+    #[serde(default)]
+    pub avg_speed: Option<String>,
+    #[serde(default)]
+    pub max_elevation: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub photos: Vec<String>,
+    #[serde(default)]
+    pub stats: Vec<RouteDetailStat>,
+    #[serde(default)]
+    pub waypoints: Vec<RouteWaypoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,13 +1,8 @@
 import { useState } from "react";
 import { api, providerLabel } from "../api";
+import { RouteCard } from "../components/RouteCard";
+import { ROUTE_SORT_OPTIONS, type RouteSortType } from "../routeSort";
 import type { NormalizedRoute } from "../types";
-import { RouteCard } from "./RouteCard";
-
-const ROUTE_SORT_OPTIONS = [
-  { value: "0", label: "综合排名" },
-  { value: "2", label: "轨迹时间" },
-] as const;
-type RouteSortType = (typeof ROUTE_SORT_OPTIONS)[number]["value"];
 
 export function RoutesPage() {
   const [keyword, setKeyword] = useState("");

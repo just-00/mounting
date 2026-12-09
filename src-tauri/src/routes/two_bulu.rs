@@ -1,16 +1,15 @@
-use crate::models::{NormalizedRoute, RoutePagination, TwoBuluSessionStatus};
+use crate::models::{
+    NormalizedRoute, RouteDetail, RouteDetailStat, RoutePagination, RouteWaypoint,
+    TwoBuluSessionStatus,
+};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
-use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-const SEARCH_PAGE_URL: &str = "https://www.2bulu.com/track/search.htm";
 const SITE_ORIGIN: &str = "https://www.2bulu.com";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub struct TwoBuluProvider;
 
@@ -31,51 +30,20 @@ impl TwoBuluProvider {
     ) -> Result<(Vec<NormalizedRoute>, RoutePagination)> {
         ensure_cache_dir(storage_root)?;
 
-        let script = sign_script_path()?;
-        let cookies_dir = cache_dir(storage_root);
         let page_arg = page.max(1).to_string();
         let sort_arg = normalize_sort_type(sort_type).to_string();
-        let output = tokio::process::Command::new("node")
-            .arg(&script)
-            .arg("search")
-            .arg("--json")
-            .arg("--auto-refresh-cookies")
-            .arg("--cookies-dir")
-            .arg(&cookies_dir)
-            .arg("--page")
-            .arg(&page_arg)
-            .arg("--sort-type")
-            .arg(&sort_arg)
-            .arg(keyword)
-            .output()
-            .await
-            .with_context(|| format!("启动 node 失败，请确认已安装 Node.js: {}", script.display()))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stderr.trim().is_empty() {
-            eprintln!("[2bulu] {stderr}");
-        }
-
-        if !output.status.success() {
-            let message = parse_sidecar_error(&stdout, &stderr)
-                .unwrap_or_else(|| format!("node 退出码 {}", output.status.code().unwrap_or(-1)));
-            bail!(message);
-        }
-
-        let json_line = stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with('{'))
-            .last()
-            .unwrap_or(stdout.trim());
-
-        let payload: SidecarSearchResponse = serde_json::from_str(json_line)
-            .with_context(|| format!("解析两步路搜索结果失败: {json_line}"))?;
-
-        if !payload.ok {
-            bail!(payload.error.unwrap_or_else(|| "两步路搜索失败".into()));
-        }
+        let payload = run_sidecar(
+            storage_root,
+            &[
+                "search",
+                "--page",
+                &page_arg,
+                "--sort-type",
+                &sort_arg,
+                keyword,
+            ],
+        )
+        .await?;
 
         if payload.status == Some(403) || is_blocked_page(&payload.body) {
             bail!("两步路会话刷新失败，请在弹出的浏览器窗口完成验证后重试");
@@ -103,19 +71,24 @@ impl TwoBuluProvider {
         Ok((routes, pagination))
     }
 
-    pub async fn detail(client: &Client, external_id: &str) -> Result<NormalizedRoute> {
-        let url = track_detail_url(external_id);
-        let html = apply_document_headers(client.get(&url))
-            .header("Referer", SEARCH_PAGE_URL)
-            .header("Sec-Fetch-Site", "same-origin")
-            .send()
-            .await?
-            .text()
-            .await?;
-        if is_blocked_page(&html) {
-            bail!("两步路启用了反爬验证，暂时无法获取路线详情");
+    pub async fn detail(
+        storage_root: &Path,
+        external_id: &str,
+        source_url: Option<&str>,
+    ) -> Result<RouteDetail> {
+        let url = absolute_track_url(source_url.unwrap_or(""), external_id);
+        let payload = run_sidecar(storage_root, &["detail", &url]).await?;
+        if payload.status == Some(403) || is_blocked_page(&payload.body) {
+            bail!("两步路会话刷新失败，请在弹出的浏览器窗口完成验证后重试");
         }
-        parse_detail_html(&html, external_id, &url)
+        if is_login_required_page(&payload.body) {
+            bail!("两步路详情需要登录，请重新导入 Cookie");
+        }
+        let status = payload.status.unwrap_or(0);
+        if status != 200 {
+            bail!("两步路详情失败: HTTP {status}");
+        }
+        parse_detail_html(&payload.body, external_id, &url)
     }
 }
 
@@ -184,8 +157,12 @@ pub fn session_status(storage_root: &Path) -> Result<TwoBuluSessionStatus> {
 
     let text = fs::read_to_string(&file).context("read 2bulu cookies")?;
     let cookies: Vec<CookieRecord> = serde_json::from_str(&text).context("parse 2bulu cookies")?;
-    let has_jwt = cookies.iter().any(|c| c.name == "sl_jwt_session" && !c.value.is_empty())
-        && cookies.iter().any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
+    let has_jwt = cookies
+        .iter()
+        .any(|c| c.name == "sl_jwt_session" && !c.value.is_empty())
+        && cookies
+            .iter()
+            .any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
 
     let updated_at = fs::metadata(&file)
         .ok()
@@ -213,8 +190,12 @@ pub fn import_cookies_from_header(storage_root: &Path, header: &str) -> Result<(
     if cookies.is_empty() {
         bail!("Cookie 字符串为空或格式无效");
     }
-    let has_session = cookies.iter().any(|c| c.name == "sl_jwt_session" && !c.value.is_empty());
-    let has_sign = cookies.iter().any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
+    let has_session = cookies
+        .iter()
+        .any(|c| c.name == "sl_jwt_session" && !c.value.is_empty());
+    let has_sign = cookies
+        .iter()
+        .any(|c| c.name == "sl_jwt_sign" && !c.value.is_empty());
     if !has_session || !has_sign {
         bail!("Cookie 必须包含 sl_jwt_session 和 sl_jwt_sign");
     }
@@ -228,9 +209,24 @@ fn track_detail_url(external_id: &str) -> String {
     format!("{SITE_ORIGIN}/track/t-{external_id}.htm")
 }
 
+fn absolute_track_url(source_url: &str, external_id: &str) -> String {
+    let trimmed = source_url.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if trimmed.starts_with('/') {
+        format!("{SITE_ORIGIN}{trimmed}")
+    } else {
+        track_detail_url(external_id)
+    }
+}
+
 fn parse_sidecar_error(stdout: &str, stderr: &str) -> Option<String> {
     for text in [stdout, stderr] {
-        for line in text.lines().map(str::trim).filter(|line| line.starts_with('{')) {
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('{'))
+        {
             if let Ok(payload) = serde_json::from_str::<SidecarSearchResponse>(line) {
                 if !payload.ok {
                     return payload.error;
@@ -239,6 +235,69 @@ fn parse_sidecar_error(stdout: &str, stderr: &str) -> Option<String> {
         }
     }
     None
+}
+
+async fn run_sidecar(storage_root: &Path, extra_args: &[&str]) -> Result<SidecarSearchResponse> {
+    match run_sidecar_once(storage_root, extra_args).await {
+        Ok(payload) => Ok(payload),
+        Err(err) if is_retryable_sidecar_error(&err) => {
+            eprintln!("[2bulu] sidecar failed after cookie refresh path, retrying once: {err}");
+            run_sidecar_once(storage_root, extra_args).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn is_retryable_sidecar_error(err: &anyhow::Error) -> bool {
+    let message = err.to_string();
+    message.contains("unreachable")
+        || message.contains("RuntimeError")
+        || message.contains("两步路签名失败")
+}
+
+async fn run_sidecar_once(
+    storage_root: &Path,
+    extra_args: &[&str],
+) -> Result<SidecarSearchResponse> {
+    ensure_cache_dir(storage_root)?;
+    let script = sign_script_path()?;
+    let cookies_dir = cache_dir(storage_root);
+    let output = tokio::process::Command::new("node")
+        .arg(&script)
+        .args(extra_args)
+        .arg("--json")
+        .arg("--auto-refresh-cookies")
+        .arg("--cookies-dir")
+        .arg(&cookies_dir)
+        .output()
+        .await
+        .with_context(|| format!("启动 node 失败，请确认已安装 Node.js: {}", script.display()))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        eprintln!("[2bulu] {stderr}");
+    }
+
+    if !output.status.success() {
+        let message = parse_sidecar_error(&stdout, &stderr)
+            .unwrap_or_else(|| format!("node 退出码 {}", output.status.code().unwrap_or(-1)));
+        bail!(message);
+    }
+
+    let json_line = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('{'))
+        .last()
+        .unwrap_or(stdout.trim());
+
+    let payload: SidecarSearchResponse = serde_json::from_str(json_line)
+        .with_context(|| format!("解析两步路 sidecar 结果失败: {json_line}"))?;
+    if !payload.ok {
+        bail!(payload.error.unwrap_or_else(|| "两步路请求失败".into()));
+    }
+    Ok(payload)
 }
 
 fn sign_script_path() -> Result<PathBuf> {
@@ -321,33 +380,6 @@ struct CookieRecord {
     path: String,
 }
 
-fn apply_browser_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    builder
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-        .header("Accept-Encoding", "gzip, deflate, br, zstd")
-        .header("Cache-Control", "no-cache")
-        .header("Connection", "keep-alive")
-        .header("DNT", "1")
-        .header(
-            "sec-ch-ua",
-            "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
-        )
-        .header("sec-ch-ua-mobile", "?0")
-        .header("sec-ch-ua-platform", "\"Windows\"")
-}
-
-fn apply_document_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    apply_browser_headers(builder)
-        .header(
-            "Accept",
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-        )
-        .header("Upgrade-Insecure-Requests", "1")
-        .header("Sec-Fetch-Dest", "document")
-        .header("Sec-Fetch-Mode", "navigate")
-        .header("Sec-Fetch-User", "?1")
-}
-
 fn is_blocked_page(html: &str) -> bool {
     html.contains("safeline")
         || html.contains("SafeLine")
@@ -382,12 +414,7 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
         let Some(external_id) = extract_track_id(href) else {
             continue;
         };
-        let title = item
-            .select(&name_sel)
-            .next()
-            .map(|n| normalize_title(&n.text().collect::<String>()))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| normalize_title(&link.text().collect::<String>()));
+        let title = parse_search_title(item, &name_sel, link);
         if title.is_empty() {
             continue;
         }
@@ -435,9 +462,15 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
             }
         });
         let cover_url = item.select(&cover_sel).next().and_then(element_img_src);
-        let track_preview_url = item.select(&preview_sel).next().and_then(|img| {
-            element_img_src(img).filter(|src| !src.contains("defaultTrack"))
-        });
+        let track_preview_url = item
+            .select(&preview_sel)
+            .next()
+            .or_else(|| {
+                item.parent()
+                    .and_then(scraper::ElementRef::wrap)
+                    .and_then(|parent| parent.select(&preview_sel).next())
+            })
+            .and_then(|img| element_img_src(img).filter(|src| !src.contains("defaultTrack")));
         routes.push(NormalizedRoute {
             id: format!("2bulu:{external_id}"),
             provider: "2bulu".into(),
@@ -465,45 +498,479 @@ fn parse_search_html(html: &str) -> Result<Vec<NormalizedRoute>> {
     Ok(routes)
 }
 
-fn parse_detail_html(html: &str, external_id: &str, source_url: &str) -> Result<NormalizedRoute> {
-    let document = Html::parse_document(html);
-    let title_sel = Selector::parse("h1, .track-title, .title").unwrap();
-    let img_sel = Selector::parse("img").unwrap();
-    let title = document
-        .select(&title_sel)
-        .next()
-        .map(|n| n.text().collect::<String>().trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "两步路路线".into());
-    let text = document.root_element().text().collect::<String>();
-    let track_preview_url = document
-        .select(&img_sel)
-        .filter_map(element_img_src)
-        .find(|src| src.contains("track") || src.contains("map") || src.contains("static"));
-    let cover_url = document.select(&img_sel).find_map(element_img_src);
+fn parse_search_title(
+    item: scraper::ElementRef<'_>,
+    name_sel: &Selector,
+    link: scraper::ElementRef<'_>,
+) -> String {
+    let name_el = item.select(name_sel).next();
+    let title = pick_best_title([
+        name_el.and_then(|el| attr_from_element(el, "title")),
+        name_el.map(|el| normalize_title(&el.text().collect::<String>())),
+        attr_from_element(link, "title"),
+    ]);
+    if title.is_empty() {
+        normalize_title(&link.text().collect::<String>())
+    } else {
+        title
+    }
+}
 
-    Ok(NormalizedRoute {
-        id: format!("2bulu:{external_id}"),
-        provider: "2bulu".into(),
-        external_id: external_id.into(),
-        title,
-        distance: extract_km(&text),
-        elevation_gain: extract_elevation(&text),
-        duration: extract_duration(&text),
-        difficulty: extract_difficulty(&text),
-        cover_url,
-        track_preview_url,
-        source_url: source_url.into(),
-        popularity: extract_popularity(&text),
-        location: None,
-        author: None,
-        published_at: None,
-        likes: None,
-        collections: None,
-        favorited: false,
-        visited: false,
-        route_id: None,
+fn parse_detail_title(document: &Html, activity_type: Option<&str>) -> String {
+    let track_text = first_text(document, "#track_name");
+    let combined = match (activity_type, track_text.as_deref()) {
+        (Some(kind), Some(name)) if !name.contains(kind) => Some(format!("{kind}{name}")),
+        (_, Some(name)) => Some(name.to_string()),
+        (Some(kind), None) => Some(kind.to_string()),
+        _ => None,
+    };
+    let title = pick_best_title([
+        attr_value(document, "h2.tkd-caption p", "title").map(|text| match activity_type {
+            Some(kind) if !text.contains(kind) => format!("{kind}{text}"),
+            _ => text,
+        }),
+        first_text(document, "h2.tkd-caption p"),
+        combined,
+        track_text,
+        attr_value(document, "#track_name", "title"),
+        first_text(document, "h1, .track-title"),
+    ]);
+    if title.is_empty() {
+        "两步路路线".into()
+    } else {
+        title
+    }
+}
+
+fn pick_best_title<I>(candidates: I) -> String
+where
+    I: IntoIterator<Item = Option<String>>,
+{
+    let mut best: Option<String> = None;
+    let mut best_rank = (false, false, 0usize);
+    for candidate in candidates.into_iter().flatten() {
+        let title = normalize_title(&candidate);
+        if title.is_empty() {
+            continue;
+        }
+        let rank = title_rank(&title);
+        if best.as_deref() == Some(title.as_str()) {
+            continue;
+        }
+        if best.is_none() || rank > best_rank {
+            best_rank = rank;
+            best = Some(title);
+        }
+    }
+    best.unwrap_or_default()
+}
+
+fn title_rank(title: &str) -> (bool, bool, usize) {
+    (
+        looks_like_activity_type(title) || title.contains('【'),
+        !is_datetime_like_title(title),
+        title.chars().count(),
+    )
+}
+
+fn looks_like_activity_type(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with('【') && text.contains('】')
+}
+
+fn is_datetime_like_title(title: &str) -> bool {
+    let rest = Regex::new(r"^【[^】]*】")
+        .ok()
+        .map(|re| re.replace(title, "").into_owned())
+        .unwrap_or_else(|| title.to_string());
+    let compact: String = rest.chars().filter(|ch| !ch.is_whitespace()).collect();
+    Regex::new(r"^\d{4}-\d{2}-\d{2}\d{1,2}:\d{2}(:\d{2})?$")
+        .ok()
+        .is_some_and(|re| re.is_match(&compact))
+}
+
+fn attr_from_element(el: scraper::ElementRef<'_>, attr: &str) -> Option<String> {
+    el.value()
+        .attr(attr)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+fn parse_detail_html(html: &str, external_id: &str, source_url: &str) -> Result<RouteDetail> {
+    let document = Html::parse_document(html);
+    let activity_type = first_text(&document, "h2.tkd-caption > p > span:not(#track_name)")
+        .filter(|text| looks_like_activity_type(text))
+        .or_else(|| {
+            first_text(&document, "h2.tkd-caption span")
+                .filter(|text| looks_like_activity_type(text))
+        });
+    let title = parse_detail_title(&document, activity_type.as_deref());
+    let track_no = first_text(&document, ".track-number")
+        .and_then(|text| {
+            text.split('：')
+                .nth(1)
+                .map(str::trim)
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            Regex::new(r"轨迹编号[:：]\s*(\d+)")
+                .ok()?
+                .captures(&document.root_element().text().collect::<String>())
+                .map(|c| c[1].to_string())
+        });
+    let author =
+        first_text(&document, ".user_show li").or_else(|| first_text(&document, ".user li"));
+    let likes = first_text(
+        &document,
+        ".tkd-action a[onclick*='trackPraises'] span:last-child",
+    )
+    .and_then(|text| extract_paren_count(&text))
+    .or_else(|| extract_labeled_count(&document.root_element().text().collect::<String>(), "赞"));
+    let collections = first_text(&document, "#trackCollectCount")
+        .and_then(|text| extract_paren_count(&text))
+        .or_else(|| {
+            extract_labeled_count(&document.root_element().text().collect::<String>(), "收藏")
+        });
+    let popularity = document
+        .select(&Selector::parse(".tkd-action span").unwrap())
+        .map(|n| n.text().collect::<String>())
+        .find(|text| text.contains("下载"))
+        .and_then(|text| extract_paren_count(&text))
+        .or_else(|| extract_downloads(&document.root_element().text().collect::<String>()));
+
+    let (distance, moving_duration, avg_speed, max_elevation, elevation_gain) =
+        parse_jiben_stats(&document);
+    let tags = document
+        .select(&Selector::parse(".biaoqian a span, .biaoqian span").unwrap())
+        .map(|n| normalize_spaces(&n.text().collect::<String>()))
+        .filter(|text| !text.is_empty() && text != "标签:")
+        .collect::<Vec<_>>();
+    let description = parse_description(&document);
+    let waypoints = parse_waypoints(&document);
+    let track_preview_url = parse_track_preview(&document);
+    let photos = parse_photos(&document, &waypoints);
+    let cover_url = photos
+        .iter()
+        .find(|src| track_preview_url.as_ref() != Some(*src))
+        .cloned();
+
+    let mut stats = Vec::new();
+    push_stat(&mut stats, "总里程", distance.map(|v| format!("{v} km")));
+    push_stat(&mut stats, "运动耗时", moving_duration.clone());
+    push_stat(&mut stats, "运动均速", avg_speed.clone());
+    push_stat(&mut stats, "最高海拔", max_elevation.clone());
+    push_stat(
+        &mut stats,
+        "累计爬升",
+        elevation_gain.map(|v| format!("{v} m")),
+    );
+    push_stat(&mut stats, "轨迹编号", track_no.clone());
+    push_stat(&mut stats, "作者", author.clone());
+    push_stat(&mut stats, "赞", likes.map(|v| v.to_string()));
+    push_stat(&mut stats, "收藏", collections.map(|v| v.to_string()));
+    push_stat(&mut stats, "下载", popularity.map(|v| v.to_string()));
+    push_stat(
+        &mut stats,
+        "标注点",
+        parse_waypoint_count(&document, &waypoints).map(|count| count.to_string()),
+    );
+
+    let resolved_id = attr_value(&document, "#encryptTrackId", "value")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| external_id.to_string());
+
+    Ok(RouteDetail {
+        route: NormalizedRoute {
+            id: format!("2bulu:{resolved_id}"),
+            provider: "2bulu".into(),
+            external_id: resolved_id,
+            title: normalize_title(&title),
+            distance,
+            elevation_gain,
+            duration: moving_duration.clone(),
+            difficulty: None,
+            cover_url,
+            track_preview_url,
+            source_url: source_url.into(),
+            popularity,
+            location: None,
+            author,
+            published_at: waypoints.iter().find_map(|point| point.recorded_at.clone()),
+            likes,
+            collections,
+            favorited: false,
+            visited: false,
+            route_id: None,
+        },
+        track_no,
+        activity_type,
+        moving_duration,
+        avg_speed,
+        max_elevation,
+        description,
+        tags,
+        photos,
+        stats,
+        waypoints,
     })
+}
+
+fn push_stat(stats: &mut Vec<RouteDetailStat>, label: &str, value: Option<String>) {
+    if let Some(value) = value.filter(|item| !item.trim().is_empty()) {
+        stats.push(RouteDetailStat {
+            label: label.into(),
+            value,
+        });
+    }
+}
+
+fn first_text(document: &Html, selector: &str) -> Option<String> {
+    let sel = Selector::parse(selector).ok()?;
+    document
+        .select(&sel)
+        .map(|n| normalize_spaces(&n.text().collect::<String>()))
+        .find(|text| !text.is_empty())
+}
+
+fn attr_value(document: &Html, selector: &str, attr: &str) -> Option<String> {
+    let sel = Selector::parse(selector).ok()?;
+    document
+        .select(&sel)
+        .find_map(|n| n.value().attr(attr).map(str::trim).map(ToString::to_string))
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_jiben_stats(
+    document: &Html,
+) -> (
+    Option<f64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<f64>,
+) {
+    let distance =
+        first_text(document, ".jiben p.big").and_then(|text| extract_km(&format!("{text} km")));
+    let mut moving_duration = None;
+    let mut avg_speed = None;
+    let mut max_elevation = None;
+    let mut elevation_gain = None;
+    let li_sel = Selector::parse(".jiben .guiji_num li").unwrap();
+    for li in document.select(&li_sel) {
+        let text = normalize_spaces(&li.text().collect::<String>());
+        if let Some(value) = strip_label(&text, "运动耗时") {
+            moving_duration = Some(value);
+        } else if let Some(value) = strip_label(&text, "运动均速") {
+            avg_speed = Some(value);
+        } else if let Some(value) = strip_label(&text, "最高海拔") {
+            max_elevation = Some(value);
+        } else if let Some(value) = strip_label(&text, "累计爬升") {
+            elevation_gain = extract_meters(&value);
+        }
+    }
+    if moving_duration.is_none() {
+        moving_duration = extract_duration(&document.root_element().text().collect::<String>());
+    }
+    if elevation_gain.is_none() {
+        elevation_gain = extract_elevation(&document.root_element().text().collect::<String>());
+    }
+    (
+        distance,
+        moving_duration,
+        avg_speed,
+        max_elevation,
+        elevation_gain,
+    )
+}
+
+fn strip_label(text: &str, label: &str) -> Option<String> {
+    if !text.contains(label) {
+        return None;
+    }
+    let value = text.replace(label, "");
+    non_empty(&value)
+}
+
+fn parse_description(document: &Html) -> Option<String> {
+    let show = first_text(document, "#show_shuoming").unwrap_or_default();
+    let hide = first_text(document, "#hide_shuoming").unwrap_or_default();
+    let combined = format!("{show}{hide}");
+    non_empty(&combined).or_else(|| first_text(document, ".shuoming"))
+}
+
+fn parse_waypoints(document: &Html) -> Vec<RouteWaypoint> {
+    let point_sel = Selector::parse("#biaozhudian .point, .biaozhu_list .point").unwrap();
+    let text_sel = Selector::parse("p.text").unwrap();
+    let date_sel = Selector::parse("p.date").unwrap();
+    let dist_sel = Selector::parse("a[href]").unwrap();
+    let mut points = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for point in document.select(&point_sel) {
+        let name = point
+            .select(&text_sel)
+            .next()
+            .map(|n| normalize_spaces(&n.text().collect::<String>()))
+            .filter(|text| !text.is_empty());
+        let Some(name) = name else {
+            continue;
+        };
+        let distance = point.select(&dist_sel).find_map(|a| {
+            let class_name = a.value().attr("class").unwrap_or("");
+            if class_name.contains("group_markImg") {
+                return None;
+            }
+            non_empty(&a.text().collect::<String>())
+        });
+        let recorded_at = point
+            .select(&date_sel)
+            .next()
+            .and_then(|n| non_empty(&n.text().collect::<String>()));
+        let photo_url = point
+            .select(&Selector::parse("a.group_markImg").unwrap())
+            .find_map(|a| a.value().attr("href").map(str::to_string))
+            .or_else(|| {
+                point
+                    .select(&Selector::parse("img").unwrap())
+                    .find_map(element_img_src)
+            })
+            .filter(|src| {
+                !src.starts_with("data:")
+                    && !src.contains("/images/track/")
+                    && !src.contains("visit_photo")
+            });
+        let class_name = point.value().attr("class").unwrap_or("");
+        let ancestor_id = closest_element_id(point);
+        let kind = if class_name.contains("point_end")
+            || ancestor_id.as_deref() == Some("biaozhu_li_end")
+        {
+            Some("end".into())
+        } else if ancestor_id.as_deref() == Some("biaozhu_li_start") {
+            Some("start".into())
+        } else {
+            Some("point".into())
+        };
+        let key = format!(
+            "{name}|{}|{}",
+            distance.clone().unwrap_or_default(),
+            recorded_at.clone().unwrap_or_default()
+        );
+        if !seen.insert(key) {
+            continue;
+        }
+        points.push(RouteWaypoint {
+            name,
+            distance,
+            recorded_at,
+            photo_url,
+            kind,
+        });
+    }
+    points
+}
+
+fn parse_waypoint_count(document: &Html, waypoints: &[RouteWaypoint]) -> Option<i64> {
+    if let Some(text) = first_text(document, ".biaozhu_title") {
+        if let Some(count) = Regex::new(r"(\d+)\s*个标注点")
+            .ok()
+            .and_then(|re| re.captures(&text))
+            .and_then(|cap| cap[1].parse().ok())
+        {
+            return Some(count);
+        }
+    }
+    let markers = waypoints
+        .iter()
+        .filter(|point| point.kind.as_deref() == Some("point"))
+        .count();
+    if markers > 0 {
+        Some(markers as i64)
+    } else if waypoints.is_empty() {
+        None
+    } else {
+        Some(waypoints.len() as i64)
+    }
+}
+
+fn parse_track_preview(document: &Html) -> Option<String> {
+    let sel = Selector::parse(".right_pic img, .track-map img").unwrap();
+    document.select(&sel).find_map(|img| {
+        element_img_src(img).filter(|src| is_content_photo(src) && !src.contains("defaultTrack"))
+    })
+}
+
+fn parse_photos(document: &Html, waypoints: &[RouteWaypoint]) -> Vec<String> {
+    let mut photos = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |url: Option<String>| {
+        let Some(url) = url.filter(|src| is_content_photo(src)) else {
+            return;
+        };
+        if seen.insert(url.clone()) {
+            photos.push(url);
+        }
+    };
+
+    for point in waypoints {
+        push(point.photo_url.clone());
+    }
+
+    let link_sel = Selector::parse("a.group_markImg, .biaozhu_pic a, .point_img_ok").unwrap();
+    for link in document.select(&link_sel) {
+        push(link.value().attr("href").map(str::to_string));
+    }
+
+    let img_sel = Selector::parse(
+        "img.lazy_img, img.point_img_ok, .biaozhu_pic img, .guiji_pic, .right_pic img, .tkd-left-map img",
+    )
+    .unwrap();
+    for img in document.select(&img_sel) {
+        push(element_img_src(img));
+    }
+
+    photos
+}
+
+fn is_content_photo(src: &str) -> bool {
+    let src = src.trim();
+    !src.is_empty()
+        && !src.starts_with("data:")
+        && !src.contains("/images/track/")
+        && !src.contains("/images/share/")
+        && !src.contains("visit_photo")
+        && !src.contains("qrCode")
+        && !src.contains("amap")
+        && !src.contains("highcharts")
+}
+
+fn closest_element_id(element: scraper::ElementRef<'_>) -> Option<String> {
+    let mut node = element.parent();
+    while let Some(parent) = node {
+        if let Some(el) = scraper::ElementRef::wrap(parent) {
+            if let Some(id) = el.value().id() {
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+        node = parent.parent();
+    }
+    None
+}
+
+fn extract_labeled_count(text: &str, label: &str) -> Option<i64> {
+    Regex::new(&format!(r"{label}\s*[（(](\d+)[）)]"))
+        .ok()?
+        .captures(text)
+        .and_then(|c| c[1].parse().ok())
+}
+
+fn extract_meters(text: &str) -> Option<f64> {
+    Regex::new(r"([\d.]+)\s*m")
+        .ok()?
+        .captures(text)
+        .and_then(|c| c[1].parse().ok())
+        .or_else(|| text.split_whitespace().next()?.parse().ok())
 }
 
 fn element_img_src(img: scraper::ElementRef<'_>) -> Option<String> {
@@ -618,32 +1085,6 @@ fn extract_duration(text: &str) -> Option<String> {
         })
 }
 
-fn extract_difficulty(text: &str) -> Option<String> {
-    for level in ["简单", "中等", "困难", "极难", "轻松", "一般", "难"] {
-        if text.contains(level) {
-            return Some(level.into());
-        }
-    }
-    None
-}
-
-fn extract_popularity(text: &str) -> Option<i64> {
-    extract_downloads(text).or_else(|| {
-        Regex::new(r"(\d+)\s*次")
-            .ok()?
-            .captures(text)
-            .and_then(|c| c[1].parse().ok())
-    })
-}
-
-pub fn client() -> Result<Client> {
-    Ok(Client::builder()
-        .timeout(Duration::from_secs(15))
-        .cookie_store(true)
-        .user_agent(USER_AGENT)
-        .build()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,12 +1119,71 @@ mod tests {
         </div>
     "#;
 
-    const DETAIL_HTML: &str = r#"
-        <h1 class="track-title">武功山详情</h1>
-        <img src="https://static.2bulu.com/cover.jpg" />
-        <img src="https://static.2bulu.com/track/map.png" />
-        距离 12.5 km 爬升 800m 用时 5 小时 难度 中等 下载(888)
-    "#;
+    const DETAIL_HTML: &str = r##"
+        <input type="hidden" id="encryptTrackId" value="QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D">
+        <h2 class="tkd-caption">
+            <p title="武功山详情">
+                <span>【步行】</span>
+                <span id="track_name">武功山详情</span>
+            </p>
+        </h2>
+        <div class="tkd-action">
+            <span id="trackCollectCount">收藏(95)</span>
+            <a onclick="trackPraises(this)"><span>赞(15)</span></a>
+            <span>下载(603)</span>
+        </div>
+        <div class="tkd-left-map">
+            <img src="https://down-files.2bulu.com/f/d1?downParams=trackmap">
+        </div>
+        <span class="track-number">轨迹编号：53034562</span>
+        <div class="user">
+            <a class="user_show"><ul><li>荒野-行者</li></ul></a>
+        </div>
+        <div class="jiben">
+            <p class="big">12.5<span> km</span><br><span>总里程</span></p>
+            <ul class="guiji_num">
+                <li>05:12:<span>08</span><br><span>运动耗时</span></li>
+                <li>2.35<span> km/h</span><br><span>运动均速</span></li>
+                <li>714<span> m</span><br><span>最高海拔</span></li>
+                <li>800<span> m</span><br><span>累计爬升</span></li>
+            </ul>
+        </div>
+        <p class="biaoqian"><a href="#"><span>徒步</span></a></p>
+        <div class="shuoming">
+            <span id="show_shuoming">前半段说明</span>
+            <span id="hide_shuoming">后半段补充。</span>
+        </div>
+        <div id="biaozhudian">
+            <ul class="biaozhu_list">
+                <li id="biaozhu_li_start">
+                    <div class="point">
+                        <p class="text">起点名</p>
+                        <a href="#">0km</a>
+                        <p class="date">2024-08-27 09:37:19</p>
+                    </div>
+                </li>
+            </ul>
+            <ul id="track_marker_div" class="biaozhu_list">
+                <li>
+                    <div class="point">
+                        <p class="text">1. 徒步起点</p>
+                        <a class="group_markImg" href="https://down-files.2bulu.com/photo1.jpg">
+                            <img class="lazy_img" data-original="https://down-files.2bulu.com/thumb1.jpg">
+                        </a>
+                    </div>
+                </li>
+            </ul>
+            <ul class="biaozhu_list">
+                <li id="biaozhu_li_end">
+                    <div class="point point_end">
+                        <p class="text">终点名</p>
+                        <a href="#">12.5km</a>
+                        <p class="date">2024-08-29 16:53:27</p>
+                    </div>
+                </li>
+            </ul>
+        </div>
+    "##;
 
     #[test]
     fn parse_search_html_extracts_route() {
@@ -703,7 +1203,11 @@ mod tests {
         assert_eq!(routes[0].published_at.as_deref(), Some("2025-12-18"));
         assert_eq!(routes[0].likes, Some(8199));
         assert_eq!(routes[0].collections, Some(4764));
-        assert!(routes[0].cover_url.as_ref().unwrap().contains("down-files.2bulu.com"));
+        assert!(routes[0]
+            .cover_url
+            .as_ref()
+            .unwrap()
+            .contains("down-files.2bulu.com"));
         assert!(routes[0]
             .track_preview_url
             .as_ref()
@@ -716,6 +1220,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_search_html_prefers_full_track_name_over_time() {
+        let html = r#"
+            <div class="guiji_discription">
+                <a target="_blank" href="/track/t-abc.htm" title="2025-07-26 17:03">
+                    <img src="https://down-files.2bulu.com/cover.jpg" class="guiji_pic">
+                    <p class="guiji_name" title="【摩托】2025-07-2617:03苏州相城区到昆山市">
+                        <span>【摩托】</span>
+                        2025-07-26 17:03
+                    </p>
+                </a>
+                <ul>
+                    <li><span class="s1">12 km</span></li>
+                </ul>
+            </div>
+        "#;
+        let routes = parse_search_html(html).unwrap();
+        assert_eq!(routes[0].title, "【摩托】2025-07-2617:03苏州相城区到昆山市");
+    }
+
+    #[test]
     fn track_detail_url_builds_path() {
         assert_eq!(
             track_detail_url("QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D"),
@@ -725,17 +1249,99 @@ mod tests {
 
     #[test]
     fn parse_detail_html_extracts_route() {
-        let route = parse_detail_html(
+        let detail = parse_detail_html(
             DETAIL_HTML,
             "QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D",
             "https://www.2bulu.com/track/t-QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D.htm",
         )
         .unwrap();
-        assert_eq!(route.title, "武功山详情");
-        assert_eq!(route.distance, Some(12.5));
-        assert_eq!(route.elevation_gain, Some(800.0));
-        assert_eq!(route.difficulty.as_deref(), Some("中等"));
-        assert_eq!(route.popularity, Some(888));
+        assert_eq!(detail.route.title, "【步行】武功山详情");
+        assert_eq!(detail.route.distance, Some(12.5));
+        assert_eq!(detail.route.elevation_gain, Some(800.0));
+        assert_eq!(detail.route.popularity, Some(603));
+        assert_eq!(detail.route.likes, Some(15));
+        assert_eq!(detail.route.collections, Some(95));
+        assert_eq!(detail.route.author.as_deref(), Some("荒野-行者"));
+        assert_eq!(detail.track_no.as_deref(), Some("53034562"));
+        assert_eq!(detail.moving_duration.as_deref(), Some("05:12:08"));
+        assert_eq!(detail.avg_speed.as_deref(), Some("2.35 km/h"));
+        assert_eq!(detail.max_elevation.as_deref(), Some("714 m"));
+        assert_eq!(
+            detail.description.as_deref(),
+            Some("前半段说明后半段补充。")
+        );
+        assert_eq!(detail.tags, vec!["徒步"]);
+        assert_eq!(
+            detail
+                .stats
+                .iter()
+                .find(|stat| stat.label == "标注点")
+                .map(|stat| stat.value.as_str()),
+            Some("1")
+        );
+        assert_eq!(detail.waypoints.len(), 3);
+        assert_eq!(detail.waypoints[0].kind.as_deref(), Some("start"));
+        assert_eq!(
+            detail.waypoints[1].photo_url.as_deref(),
+            Some("https://down-files.2bulu.com/photo1.jpg")
+        );
+        assert_eq!(detail.waypoints[2].kind.as_deref(), Some("end"));
+        assert!(detail.photos.iter().any(|src| src.contains("photo1.jpg")));
+        assert!(!detail.photos.is_empty());
+        assert!(detail.route.track_preview_url.is_none());
+    }
+
+    #[test]
+    fn parse_detail_html_uses_real_track_name_not_tooltip_time() {
+        let html = r##"
+            <h2 class="tkd-caption">
+                <p title="【步行】2024-07-0217:37:15">
+                    <span>【步行】</span>
+                    <span id="track_name" title="2024-07-02 17:37:15">2024-07-0217:37:15</span>
+                </p>
+            </h2>
+        "##;
+        let detail =
+            parse_detail_html(html, "abc", "https://www.2bulu.com/track/t-abc.htm").unwrap();
+        assert_eq!(detail.route.title, "【步行】2024-07-0217:37:15");
+        assert_eq!(detail.activity_type.as_deref(), Some("【步行】"));
+    }
+
+    #[test]
+    fn parse_search_html_reads_sibling_track_preview() {
+        let html = r#"
+            <div class="wrap">
+                <div class="guiji_discription">
+                    <a target="_blank" href="/track/t-QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D.htm">
+                        <img src="https://down-files.2bulu.com/cover.jpg" class="guiji_pic">
+                        <p class="guiji_name">西湖爱心线</p>
+                    </a>
+                    <ul>
+                        <li><span class="s1">1 km</span></li>
+                    </ul>
+                </div>
+                <div class="right_pic">
+                    <img src="https://down-files.2bulu.com/track.jpg">
+                </div>
+            </div>
+        "#;
+        let routes = parse_search_html(html).unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(
+            routes[0].track_preview_url.as_deref(),
+            Some("https://down-files.2bulu.com/track.jpg")
+        );
+    }
+
+    #[test]
+    fn absolute_track_url_accepts_relative_path() {
+        assert_eq!(
+            absolute_track_url(
+                "/track/t-QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D.htm",
+                "ignored",
+            ),
+            "https://www.2bulu.com/track/t-QQpomaG8c0fp%252FR2KBg5Tzw%253D%253D.htm"
+        );
     }
 
     #[test]
@@ -759,12 +1365,17 @@ mod tests {
     fn extract_elevation_prefers_cumulative_climb() {
         let text = "07:47:12运动耗时 2.35 km/h运动均速 714 m最高海拔 1900 m累计爬升";
         assert_eq!(extract_elevation(text), Some(1900.0));
-        assert_eq!(extract_elevation("距离 12.5 km 爬升 800m 用时 5 小时"), Some(800.0));
+        assert_eq!(
+            extract_elevation("距离 12.5 km 爬升 800m 用时 5 小时"),
+            Some(800.0)
+        );
     }
 
     #[test]
     fn is_blocked_page_detects_waf() {
-        assert!(is_blocked_page("<html><body>SafeLineChallenge</body></html>"));
+        assert!(is_blocked_page(
+            "<html><body>SafeLineChallenge</body></html>"
+        ));
         assert!(!is_blocked_page(SEARCH_HTML));
     }
 
@@ -774,13 +1385,26 @@ mod tests {
         assert!(!is_login_required_page(SEARCH_HTML));
     }
 
+    #[test]
+    fn retryable_sidecar_error_matches_wasm_trap() {
+        assert!(is_retryable_sidecar_error(&anyhow::anyhow!("unreachable")));
+        assert!(is_retryable_sidecar_error(&anyhow::anyhow!(
+            "两步路签名失败，请重试搜索"
+        )));
+        assert!(!is_retryable_sidecar_error(&anyhow::anyhow!(
+            "两步路搜索失败: HTTP 500"
+        )));
+    }
+
     #[tokio::test]
     #[ignore = "需要联网与 cookies.json，手动执行: cargo test two_bulu_live -- --ignored --nocapture"]
     async fn two_bulu_live_search() {
         let storage_root = std::env::var("MOUNTING_STORAGE_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign"));
-        let routes = TwoBuluProvider::search(&storage_root, "西湖", 1, "0").await.unwrap();
+        let routes = TwoBuluProvider::search(&storage_root, "西湖", 1, "0")
+            .await
+            .unwrap();
         assert!(!routes.0.is_empty(), "两步路搜索应返回结果");
     }
 }

@@ -3,13 +3,15 @@ use crate::daily::{compute_daily_spot, resolve_city_codes};
 use crate::media;
 use crate::models::{
     AppConfig, DailySpotResponse, DistrictRef, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
-    RegionsData, RouteRecord, RouteSearchResponse, SetupStatus, SpotRecord, TwoBuluSessionStatus,
+    RegionsData, ResolvedLocation, RouteDetail, RouteRecord, RouteSearchResponse, SetupStatus,
+    SpotRecord, TwoBuluSessionStatus,
 };
 use crate::poi::{
-    fetch_city_center, fetch_city_districts, filter_primary_pois, locate_province_from_amap,
-    maybe_start_prefetch, median_poi_center, normalize_poi_cover, read_city_center_cache,
-    read_city_districts_cache, spawn_city_poi_fetch, spawn_prefetch, write_city_center_cache,
-    write_city_districts_cache,
+    city_poi_caches_complete, district_poi_fetch_complete, filter_explore_subsidiaries,
+    filter_explore_subsidiaries_with, filter_primary_pois, load_city_center, load_city_districts,
+    load_district_streets,
+    locate_province_from_amap, maybe_start_prefetch, median_poi_center, normalize_poi_cover,
+    resolve_location as resolve_location_from_amap, spawn_city_poi_fetch_with, spawn_prefetch,
 };
 use crate::routes;
 use crate::state::AppState;
@@ -51,7 +53,9 @@ pub fn initialize_storage(state: State<'_, AppState>, path: String) -> Result<Ap
     let root = PathBuf::from(&path);
     let mut config = config::load_config(&root).unwrap_or_else(|_| AppConfig::default());
     config.storage_root = Some(path);
-    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    state
+        .init_storage(&root, config.clone())
+        .map_err(|e| e.to_string())?;
     Ok(config)
 }
 
@@ -70,7 +74,9 @@ pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppC
     let old_recommendation = state
         .with_config(|c| c.recommendation.clone())
         .map_err(|e| e.to_string())?;
-    state.update_config(config.clone()).map_err(|e| e.to_string())?;
+    state
+        .update_config(config.clone())
+        .map_err(|e| e.to_string())?;
     if config.recommendation != old_recommendation {
         let city_codes = resolve_city_codes(&state.regions, &config.recommendation);
         spawn_prefetch(state.app.clone(), city_codes);
@@ -133,39 +139,72 @@ pub async fn locate_current_province(
 }
 
 #[tauri::command]
-pub fn get_pois_by_city(state: State<'_, AppState>, city_code: String) -> Result<Vec<PoiRecord>, String> {
+pub fn get_pois_by_city(
+    state: State<'_, AppState>,
+    city_code: String,
+) -> Result<Vec<PoiRecord>, String> {
     state
         .with_db(|db| db.get_pois_by_city(&city_code))
         .map(|pois| {
-            filter_primary_pois(pois)
+            let filtered: Vec<_> = filter_explore_subsidiaries(filter_primary_pois(pois))
                 .into_iter()
                 .map(normalize_poi_cover)
-                .collect()
+                .collect();
+            eprintln!(
+                "[poi] {:<8} spots    city={city_code} count={} (db cache)",
+                "cached",
+                filtered.len()
+            );
+            filtered
         })
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn get_city_center(state: State<'_, AppState>, city_code: String) -> Result<[f64; 2], String> {
+pub fn get_pois_in_bounds(
+    state: State<'_, AppState>,
+    min_lng: f64,
+    min_lat: f64,
+    max_lng: f64,
+    max_lat: f64,
+) -> Result<Vec<PoiRecord>, String> {
+    state
+        .with_db(|db| {
+            let pois = db.get_pois_in_bounds(min_lng, min_lat, max_lng, max_lat, 500)?;
+            let extra = db.load_missing_parents(&pois)?;
+            Ok(filter_explore_subsidiaries_with(
+                filter_primary_pois(pois),
+                &extra,
+            ))
+        })
+        .map(|pois| {
+            let filtered: Vec<_> = pois.into_iter().map(normalize_poi_cover).collect();
+            eprintln!(
+                "[poi] {:<8} spots    bounds count={} (db cache)",
+                "cached",
+                filtered.len()
+            );
+            filtered
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_city_center(
+    state: State<'_, AppState>,
+    city_code: String,
+) -> Result<[f64; 2], String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    if let Some(center) = read_city_center_cache(&root, &city_code) {
-        return Ok(center);
-    }
-    if let Some(center) = state
+    let from_pois = state
         .with_db(|db| db.get_pois_by_city(&city_code))
         .ok()
-        .and_then(|pois| median_poi_center(&pois))
-    {
-        let _ = write_city_center_cache(&root, &city_code, center);
-        return Ok(center);
-    }
-    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
-    let (lng, lat) = fetch_city_center(&amap_key, &city_code)
-        .await
+        .and_then(|pois| median_poi_center(&pois));
+    let amap_key = state
+        .with_config(|c| c.amap_key.clone())
         .map_err(|e| e.to_string())?;
-    let center = [lng, lat];
-    let _ = write_city_center_cache(&root, &city_code, center);
-    Ok(center)
+    load_city_center(&root, &amap_key, &city_code, from_pois)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -174,17 +213,43 @@ pub async fn get_city_districts(
     city_code: String,
 ) -> Result<Vec<DistrictRef>, String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    if let Some(list) = read_city_districts_cache(&root, &city_code) {
-        if !list.is_empty() {
-            return Ok(list);
-        }
-    }
-    let amap_key = state.with_config(|c| c.amap_key.clone()).map_err(|e| e.to_string())?;
-    let list = fetch_city_districts(&amap_key, &city_code)
-        .await
+    let amap_key = state
+        .with_config(|c| c.amap_key.clone())
         .map_err(|e| e.to_string())?;
-    let _ = write_city_districts_cache(&root, &city_code, &list);
-    Ok(list)
+    load_city_districts(&root, &amap_key, &city_code)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_district_streets(
+    state: State<'_, AppState>,
+    district_code: String,
+) -> Result<Vec<DistrictRef>, String> {
+    if district_code.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    let amap_key = state
+        .with_config(|c| c.amap_key.clone())
+        .map_err(|e| e.to_string())?;
+    load_district_streets(&root, &amap_key, &district_code)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_location(
+    state: State<'_, AppState>,
+    longitude: f64,
+    latitude: f64,
+) -> Result<ResolvedLocation, String> {
+    let amap_key = state
+        .with_config(|c| c.amap_key.clone())
+        .map_err(|e| e.to_string())?;
+    resolve_location_from_amap(&state.regions, &amap_key, longitude, latitude)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -192,17 +257,50 @@ pub fn ensure_city_poi(
     state: State<'_, AppState>,
     city_code: String,
     rebuild: Option<bool>,
+    background: Option<bool>,
+    district_code: Option<String>,
 ) -> Result<usize, String> {
     let rebuild = rebuild.unwrap_or(false);
-    if !rebuild {
+    let background = background.unwrap_or(false);
+    let root = state.storage_root().map_err(|e| e.to_string())?;
+    let district = district_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
+    if !rebuild && city_poi_caches_complete(&root, &city_code) {
         let existing = state
             .with_db(|db| db.get_pois_by_city(&city_code))
             .map_err(|e| e.to_string())?;
-        if !existing.is_empty() {
-            return Ok(existing.len());
+        eprintln!(
+            "[poi] {:<8} city     {city_code} spots={} fetch=skip already-complete",
+            "cached",
+            existing.len()
+        );
+        return Ok(existing.len());
+    }
+    if !rebuild {
+        if let Some(district) = district {
+            if district_poi_fetch_complete(&root, &city_code, district) {
+                let existing = state
+                    .with_db(|db| db.get_pois_by_city(&city_code))
+                    .map_err(|e| e.to_string())?;
+                eprintln!(
+                    "[poi] {:<8} district {city_code}/{district} spots={} fetch=skip already-complete",
+                    "cached",
+                    existing.len()
+                );
+                return Ok(existing.len());
+            }
         }
     }
-    spawn_city_poi_fetch(state.app.clone(), city_code, rebuild);
+    spawn_city_poi_fetch_with(
+        state.app.clone(),
+        city_code,
+        rebuild,
+        background,
+        false,
+        district.map(ToString::to_string),
+    );
     Ok(0)
 }
 
@@ -267,8 +365,8 @@ pub async fn search_routes(
         page,
         &sort_type,
     )
-        .await
-        .map_err(|e| e.to_string())?;
+    .await
+    .map_err(|e| e.to_string())?;
     state
         .with_db(|db| {
             routes::enrich_search_response(db, &mut response);
@@ -283,8 +381,9 @@ pub async fn get_route_detail(
     state: State<'_, AppState>,
     provider: String,
     external_id: String,
+    source_url: Option<String>,
     force_refresh: Option<bool>,
-) -> Result<NormalizedRoute, String> {
+) -> Result<RouteDetail, String> {
     let force_refresh = force_refresh.unwrap_or(false);
     let cache = {
         let guard = state.route_cache.lock().unwrap();
@@ -293,26 +392,39 @@ pub async fn get_route_detail(
             .ok_or_else(|| "cache not initialized".to_string())?
             .clone()
     };
-    let mut route = routes::get_detail(&cache, &provider, &external_id, force_refresh)
-        .await
-        .map_err(|e| e.to_string())?;
+    let storage_root = state.storage_root().map_err(|e| e.to_string())?;
+    let mut detail = routes::get_detail(
+        &cache,
+        &provider,
+        &external_id,
+        source_url.as_deref(),
+        force_refresh,
+        &storage_root,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     state
         .with_db(|db| {
-            routes::enrich_route(db, &mut route);
+            routes::enrich_detail(db, &mut detail);
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-    Ok(route)
+    Ok(detail)
 }
 
 #[tauri::command]
-pub fn get_two_bulu_session_status(state: State<'_, AppState>) -> Result<TwoBuluSessionStatus, String> {
+pub fn get_two_bulu_session_status(
+    state: State<'_, AppState>,
+) -> Result<TwoBuluSessionStatus, String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
     crate::routes::two_bulu::session_status(&root).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn import_two_bulu_cookies(state: State<'_, AppState>, cookie_header: String) -> Result<TwoBuluSessionStatus, String> {
+pub fn import_two_bulu_cookies(
+    state: State<'_, AppState>,
+    cookie_header: String,
+) -> Result<TwoBuluSessionStatus, String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
     crate::routes::two_bulu::import_cookies_from_header(&root, cookie_header.trim())
         .map_err(|e| e.to_string())?;
@@ -334,14 +446,20 @@ pub fn toggle_spot_visited(state: State<'_, AppState>, poi: PoiRecord) -> Result
 }
 
 #[tauri::command]
-pub fn toggle_route_favorite(state: State<'_, AppState>, route: NormalizedRoute) -> Result<bool, String> {
+pub fn toggle_route_favorite(
+    state: State<'_, AppState>,
+    route: NormalizedRoute,
+) -> Result<bool, String> {
     state
         .with_db(|db| db.toggle_route_favorite(&route))
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn toggle_route_visited(state: State<'_, AppState>, route: NormalizedRoute) -> Result<bool, String> {
+pub fn toggle_route_visited(
+    state: State<'_, AppState>,
+    route: NormalizedRoute,
+) -> Result<bool, String> {
     state
         .with_db(|db| db.toggle_route_visited(&route))
         .map_err(|e| e.to_string())
@@ -427,7 +545,12 @@ async fn upload_media(
     let picked = app
         .dialog()
         .file()
-        .add_filter("media", &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "avi", "mkv", "webm"])
+        .add_filter(
+            "media",
+            &[
+                "jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "avi", "mkv", "webm",
+            ],
+        )
         .set_title("选择照片或视频")
         .blocking_pick_file();
     let picked = picked.ok_or_else(|| "未选择文件".to_string())?;
@@ -457,19 +580,10 @@ pub fn get_media(
 #[tauri::command]
 pub fn clear_route_cache(state: State<'_, AppState>) -> Result<(), String> {
     let cache = state.route_cache.lock().unwrap();
-    let cache = cache.as_ref().ok_or_else(|| "cache not initialized".to_string())?;
-    cache.clear_all().map_err(|e| e.to_string())?;
-    state
-        .with_db(|db| db.clear_route_cache_index())
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn rebuild_city_poi_cache(
-    state: State<'_, AppState>,
-    city_code: String,
-) -> Result<usize, String> {
-    ensure_city_poi(state, city_code, Some(true))
+    let cache = cache
+        .as_ref()
+        .ok_or_else(|| "cache not initialized".to_string())?;
+    cache.clear_all().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -478,12 +592,17 @@ pub fn change_storage_root(state: State<'_, AppState>, path: String) -> Result<A
     let mut config = config::load_config(&root).unwrap_or_else(|_| AppConfig::default());
     config.storage_root = Some(path);
     config.onboarding_complete = true;
-    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    state
+        .init_storage(&root, config.clone())
+        .map_err(|e| e.to_string())?;
     Ok(config)
 }
 
 #[tauri::command]
-pub fn complete_onboarding(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+pub fn complete_onboarding(
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
     let root = config
         .storage_root
         .as_ref()
@@ -491,14 +610,38 @@ pub fn complete_onboarding(state: State<'_, AppState>, config: AppConfig) -> Res
     let root = PathBuf::from(root);
     let mut config = config;
     config.onboarding_complete = true;
-    state.init_storage(&root, config.clone()).map_err(|e| e.to_string())?;
+    state
+        .init_storage(&root, config.clone())
+        .map_err(|e| e.to_string())?;
     let city_codes = crate::daily::resolve_city_codes(&state.regions, &config.recommendation);
     spawn_prefetch(state.app.clone(), city_codes);
     Ok(config)
 }
 
 #[tauri::command]
-pub fn get_media_absolute_path(state: State<'_, AppState>, relative: String) -> Result<String, String> {
+pub fn get_media_absolute_path(
+    state: State<'_, AppState>,
+    relative: String,
+) -> Result<String, String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    Ok(media::absolute_media_path(&root, &relative).to_string_lossy().to_string())
+    Ok(media::absolute_media_path(&root, &relative)
+        .to_string_lossy()
+        .to_string())
+}
+
+#[tauri::command]
+pub async fn llm_chat(
+    state: State<'_, AppState>,
+    request_id: String,
+    messages: Vec<crate::explore_qa::ChatMessage>,
+) -> Result<crate::explore_qa::LlmChatResponse, String> {
+    crate::explore_qa::llm_chat(&state, request_id, messages).await
+}
+
+#[tauri::command]
+pub async fn resolve_explore_candidates(
+    app: AppHandle,
+    request: crate::explore_qa::QaResolveRequest,
+) -> Result<crate::explore_qa::QaDonePayload, String> {
+    crate::explore_qa::resolve_candidates(app, request).await
 }

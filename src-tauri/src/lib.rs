@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config;
 pub mod daily;
 pub mod db;
+pub mod explore_qa;
 pub mod media;
 pub mod models;
 pub mod poi;
@@ -20,6 +21,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    crate::poi::configure_from_cli_args();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -27,6 +29,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(AppState::new(app.handle().clone())?);
             let handle = app.handle().clone();
+            allow_geolocation(&handle);
             if let Err(err) = crate::poi::maybe_start_prefetch(handle) {
                 eprintln!("[poi] startup prefetch check failed: {err:#}");
             }
@@ -43,8 +46,11 @@ pub fn run() {
             commands::locate_current_province,
             commands::get_device_location,
             commands::get_pois_by_city,
+            commands::get_pois_in_bounds,
             commands::get_city_center,
             commands::get_city_districts,
+            commands::get_district_streets,
+            commands::resolve_location,
             commands::ensure_city_poi,
             commands::ensure_poi_prefetch,
             commands::start_poi_prefetch,
@@ -65,11 +71,55 @@ pub fn run() {
             commands::upload_route_media,
             commands::get_media,
             commands::clear_route_cache,
-            commands::rebuild_city_poi_cache,
             commands::change_storage_root,
             commands::complete_onboarding,
             commands::get_media_absolute_path,
+            commands::llm_chat,
+            commands::resolve_explore_candidates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn allow_geolocation(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.with_webview(|webview| {
+        #[cfg(windows)]
+        attach_geolocation_permission(webview);
+        #[cfg(not(windows))]
+        let _ = webview;
+    });
+}
+
+#[cfg(windows)]
+fn attach_geolocation_permission(webview: tauri::webview::PlatformWebview) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        },
+        PermissionRequestedEventHandler,
+    };
+
+    let controller = webview.controller();
+    unsafe {
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            args.PermissionKind(&mut kind)?;
+            if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+            }
+            Ok(())
+        }));
+        let mut token = 0_i64;
+        let _ = core.add_PermissionRequested(&handler, &mut token);
+    }
 }

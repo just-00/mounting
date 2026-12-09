@@ -6,6 +6,12 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
+use tokio_util::sync::CancellationToken;
+
+pub struct QaSession {
+    pub request_id: String,
+    pub cancel: CancellationToken,
+}
 
 pub struct AppState {
     pub app: AppHandle,
@@ -13,7 +19,7 @@ pub struct AppState {
     pub db: Mutex<Option<Database>>,
     pub regions: Regions,
     pub route_cache: Mutex<Option<crate::cache::RouteCache>>,
-    pub poi_fetch_lock: Mutex<()>,
+    pub qa_session: Mutex<Option<QaSession>>,
 }
 
 impl AppState {
@@ -31,6 +37,10 @@ impl AppState {
                 }
                 let _ = config::ensure_storage_layout(&root);
                 db = Database::open(&root).ok();
+                if let Some(database) = db.as_ref() {
+                    let _ = crate::poi::seed_bundled_poi_cache(&app, &root, database);
+                }
+                let _ = crate::cache::seed_bundled_route_cache(&app, &root);
                 route_cache = Some(crate::cache::RouteCache::new(
                     root.join("cache").join("routes"),
                 ));
@@ -43,8 +53,29 @@ impl AppState {
             db: Mutex::new(db),
             regions,
             route_cache: Mutex::new(route_cache),
-            poi_fetch_lock: Mutex::new(()),
+            qa_session: Mutex::new(None),
         })
+    }
+
+    pub fn begin_qa_request(&self, request_id: String) -> CancellationToken {
+        let mut guard = self.qa_session.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            prev.cancel.cancel();
+        }
+        let cancel = CancellationToken::new();
+        *guard = Some(QaSession {
+            request_id,
+            cancel: cancel.clone(),
+        });
+        cancel
+    }
+
+    pub fn qa_token_if_current(&self, request_id: &str) -> Option<CancellationToken> {
+        let guard = self.qa_session.lock().unwrap();
+        guard
+            .as_ref()
+            .filter(|session| session.request_id == request_id)
+            .map(|session| session.cancel.clone())
     }
 
     pub fn storage_root(&self) -> Result<PathBuf> {
@@ -96,7 +127,10 @@ impl AppState {
         config::save_config(root, &config)?;
         write_bootstrap(&self.app, root)?;
         *self.config.lock().unwrap() = config;
-        *self.db.lock().unwrap() = Some(Database::open(root)?);
+        let database = Database::open(root)?;
+        let _ = crate::poi::seed_bundled_poi_cache(&self.app, root, &database);
+        let _ = crate::cache::seed_bundled_route_cache(&self.app, root);
+        *self.db.lock().unwrap() = Some(database);
         *self.route_cache.lock().unwrap() = Some(crate::cache::RouteCache::new(
             root.join("cache").join("routes"),
         ));

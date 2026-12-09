@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "sync-poi-seed": "node scripts/sync-poi-seed.mjs",
     "preview": "vite preview",
     "test": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml",
     "test:sign": "node sign/out/test.js",
@@ -16,9 +17,10 @@
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-fs": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.5.4",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-markdown": "^9.0.3"
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-markdown": "^9.0.3",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.2.0",
@@ -27,8 +29,6 @@
     "@vitejs/plugin-react": "^4.3.4",
     "patchright": "^1.61.1",
     "playwright": "^1.62.1",
-    "playwright-extra": "^4.3.6",
-    "puppeteer-extra-plugin-stealth": "^2.11.2",
     "typescript": "^5.7.3",
     "vite": "^6.0.7",
     "vitest": "^3.2.7"

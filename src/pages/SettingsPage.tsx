@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { LocateProvinceButton } from "./LocateProvinceButton";
-import type { AppConfig, ProvinceRef, TwoBuluSessionStatus } from "../types";
+import { LocateProvinceButton } from "../components/LocateProvinceButton";
+import { Toast } from "../components/Toast";
+import type { AppConfig, ProvinceRef } from "../types";
 
 interface Props {
   config: AppConfig;
@@ -12,18 +13,15 @@ export function SettingsPage({ config, onSaved }: Props) {
   const [draft, setDraft] = useState(config);
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [message, setMessage] = useState("");
-  const [twoBuluStatus, setTwoBuluStatus] = useState<TwoBuluSessionStatus | null>(null);
-  const [cookieHeader, setCookieHeader] = useState("");
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const dismissToast = useCallback(() => setToast(null), []);
+  const showToast = (text: string) => setToast({ id: Date.now(), text });
 
   useEffect(() => setDraft(config), [config]);
 
   useEffect(() => {
     api.getRegions().then((data) => setRegions(data.provinces)).catch(console.error);
   }, []);
-
-  useEffect(() => {
-    api.getTwoBuluSessionStatus().then(setTwoBuluStatus).catch(console.error);
-  }, [config.storage_root]);
 
   const toggleProvince = (name: string) => {
     setDraft((prev) => {
@@ -42,9 +40,13 @@ export function SettingsPage({ config, onSaved }: Props) {
   };
 
   const save = async () => {
-    const saved = await api.saveConfig(draft);
-    onSaved(saved);
-    setMessage("设置已保存");
+    try {
+      const saved = await api.saveConfig(draft);
+      onSaved(saved);
+      showToast("设置已保存");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存失败");
+    }
   };
 
   const pickNewRoot = async () => {
@@ -64,14 +66,7 @@ export function SettingsPage({ config, onSaved }: Props) {
     <div className="card onboarding">
       <h2>设置</h2>
       {message && <p className="muted">{message}</p>}
-
-      <div className="field">
-        <label>应用名称</label>
-        <input
-          value={draft.app_name}
-          onChange={(e) => setDraft({ ...draft, app_name: e.target.value })}
-        />
-      </div>
+      {toast && <Toast key={toast.id} text={toast.text} onDone={dismissToast} />}
 
       <div className="field">
         <label>存储根目录</label>
@@ -92,7 +87,28 @@ export function SettingsPage({ config, onSaved }: Props) {
       </div>
 
       <div className="field">
-        <label>推荐区域（省）</label>
+        <label>大模型 API Key</label>
+        <input
+          type="password"
+          autoComplete="off"
+          value={draft.llm_api_key ?? ""}
+          onChange={(e) => setDraft({ ...draft, llm_api_key: e.target.value })}
+        />
+        <p className="field-hint">从平台复制完整 Key，不要带 Bearer。</p>
+      </div>
+
+      <div className="field">
+        <label>大模型</label>
+        <input
+          value={draft.llm_model ?? ""}
+          onChange={(e) => setDraft({ ...draft, llm_model: e.target.value })}
+          placeholder="deepseek-chat"
+        />
+        <p className="field-hint">例如 deepseek-chat、gpt-4o-mini、glm-4.7-flash。</p>
+      </div>
+
+      <div className="field">
+        <label>每日一景点来源省市</label>
         <div className="region-toolbar">
           <LocateProvinceButton
             amapKey={draft.amap_key}
@@ -125,69 +141,7 @@ export function SettingsPage({ config, onSaved }: Props) {
             </label>
           ))}
         </div>
-        <p className="muted">默认选中省内全部市；更改区域后后台会预拉 POI，但当日每日一景点不变。</p>
-      </div>
-
-      <div className="field">
-        <label>路线数据源</label>
-        {Object.entries(draft.route_providers)
-          .filter(([id]) => id !== "sixfoot")
-          .map(([id, provider]) => (
-          <label key={id} style={{ display: "block", marginBottom: 8 }}>
-            <input
-              type="checkbox"
-              checked={provider.enabled}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  route_providers: {
-                    ...draft.route_providers,
-                    [id]: { enabled: e.target.checked },
-                  },
-                })
-              }
-              style={{ marginRight: 8 }}
-            />
-            {id === "2bulu" ? "两步路" : id}
-          </label>
-        ))}
-      </div>
-
-      <div className="field">
-        <label>两步路 Cookie</label>
-        <p className="muted">
-          {twoBuluStatus
-            ? `${twoBuluStatus.configured ? "已配置" : "未配置"}${twoBuluStatus.updated_at ? ` · 更新于 ${twoBuluStatus.updated_at}` : ""} · ${twoBuluStatus.hint}`
-            : "加载中…"}
-        </p>
-        <textarea
-          value={cookieHeader}
-          onChange={(e) => setCookieHeader(e.target.value)}
-          placeholder="从浏览器 DevTools → Network → 请求头 Cookie 粘贴整段，需包含 sl_jwt_session 和 sl_jwt_sign"
-          rows={4}
-          style={{ width: "100%", resize: "vertical" }}
-        />
-        <div style={{ marginTop: 8 }}>
-          <button
-            className="btn"
-            onClick={async () => {
-              if (!cookieHeader.trim()) {
-                setMessage("请先粘贴 Cookie");
-                return;
-              }
-              try {
-                const status = await api.importTwoBuluCookies(cookieHeader.trim());
-                setTwoBuluStatus(status);
-                setCookieHeader("");
-                setMessage("两步路 Cookie 已导入");
-              } catch (err) {
-                setMessage(String(err));
-              }
-            }}
-          >
-            导入两步路 Cookie
-          </button>
-        </div>
+        <p className="field-hint">默认选中省内全部市；更改后后台会预拉 POI，当日每日一景点不变。</p>
       </div>
 
       <div className="step-actions">

@@ -1,27 +1,341 @@
-use crate::daily::{resolve_city_codes, try_lock_after_poi_fetch};
-use crate::models::{DistrictRef, PoiRecord};
+use crate::daily::{
+    daily_candidate_count, daily_candidate_pool_enough, resolve_city_codes, try_lock_after_poi_fetch,
+};
+use crate::models::{DistrictRef, PoiRecord, ResolvedLocation};
 use crate::regions::Regions;
 use anyhow::Result;
 use reqwest::Client;
-use serde::Deserialize;
 use serde::de::Deserializer;
-use std::collections::{HashSet, VecDeque};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::task::JoinSet;
 
 static PREFETCH_RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_PREFETCH_ERROR: Mutex<Option<String>> = Mutex::new(None);
-static CITY_FETCH_RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static CITY_FETCH_RUNNING: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+static WANTED_POI_SCOPE: LazyLock<Mutex<Option<WantedPoiScope>>> =
+    LazyLock::new(|| Mutex::new(None));
+static POI_DEBUG: AtomicBool = AtomicBool::new(false);
+static AMAP_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+static DISTRICT_FLIGHT: FlightMap<Vec<DistrictRef>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static STREET_FLIGHT: FlightMap<Vec<DistrictRef>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CENTER_FLIGHT: FlightMap<[f64; 2]> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static REGEO_FLIGHT: FlightMap<String> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static REGEO_CACHE: LazyLock<Mutex<RegeoCache>> = LazyLock::new(|| {
+    Mutex::new(RegeoCache {
+        entries: HashMap::new(),
+        order: VecDeque::new(),
+    })
+});
 
-const MAX_CONCURRENT_POI_REQUESTS: usize = 3;
+type FlightSlot<T> = Arc<tokio::sync::Mutex<Option<Result<T, String>>>>;
+type FlightMap<T> = LazyLock<Mutex<HashMap<String, FlightSlot<T>>>>;
+
+const REGEO_CACHE_LIMIT: usize = 64;
+
+struct RegeoCache {
+    entries: HashMap<String, ResolvedLocation>,
+    order: VecDeque<String>,
+}
+
+#[derive(Debug, Clone)]
+struct WantedPoiScope {
+    city_code: String,
+    district_code: Option<String>,
+}
+
+fn normalize_district_code(district_code: Option<&str>) -> Option<String> {
+    district_code
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(ToString::to_string)
+}
+
+fn set_wanted_poi_scope(city_code: &str, district_code: Option<&str>) {
+    *WANTED_POI_SCOPE.lock().unwrap() = Some(WantedPoiScope {
+        city_code: city_code.to_string(),
+        district_code: normalize_district_code(district_code),
+    });
+}
+
+fn narrow_wanted_poi_district(city_code: &str, district_code: &str) {
+    let mut guard = WANTED_POI_SCOPE.lock().unwrap();
+    match guard.as_mut() {
+        Some(wanted) if wanted.city_code == city_code => {
+            wanted.district_code = Some(district_code.to_string());
+        }
+        _ => {
+            *guard = Some(WantedPoiScope {
+                city_code: city_code.to_string(),
+                district_code: Some(district_code.to_string()),
+            });
+        }
+    }
+}
+
+fn wanted_poi_scope() -> Option<WantedPoiScope> {
+    WANTED_POI_SCOPE.lock().unwrap().clone()
+}
+
+fn poi_fetch_superseded(city_code: &str) -> bool {
+    matches!(
+        wanted_poi_scope().as_ref(),
+        Some(wanted) if wanted.city_code != city_code
+    )
+}
+
+fn poi_district_unwanted(city_code: &str, district_code: &str) -> bool {
+    district_is_unwanted(wanted_poi_scope().as_ref(), city_code, district_code)
+}
+
+fn district_is_unwanted(
+    wanted: Option<&WantedPoiScope>,
+    city_code: &str,
+    district_code: &str,
+) -> bool {
+    match wanted {
+        Some(scope) if scope.city_code == city_code => match scope.district_code.as_deref() {
+            Some(wanted_district) if wanted_district != district_code => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn configure_from_cli_args() {
+    let debug = std::env::args().any(|arg| arg == "--debug");
+    POI_DEBUG.store(debug, Ordering::SeqCst);
+    if debug {
+        eprintln!("[poi] debug mode enabled");
+    }
+}
+
+fn poi_debug_enabled() -> bool {
+    POI_DEBUG.load(Ordering::SeqCst)
+}
+
+fn log_poi(kind: &str, message: &str) {
+    eprintln!("[poi] {kind:<8} {message}");
+}
+
+fn regeo_cache_key(longitude: f64, latitude: f64) -> String {
+    format!("{longitude:.4},{latitude:.4}")
+}
+
+fn regeo_cache_get(key: &str) -> Option<ResolvedLocation> {
+    REGEO_CACHE.lock().unwrap().entries.get(key).cloned()
+}
+
+fn regeo_cache_put(key: String, value: ResolvedLocation) {
+    let mut cache = REGEO_CACHE.lock().unwrap();
+    if cache.entries.contains_key(&key) {
+        cache.entries.insert(key, value);
+        return;
+    }
+    while cache.order.len() >= REGEO_CACHE_LIMIT {
+        if let Some(old) = cache.order.pop_front() {
+            cache.entries.remove(&old);
+        }
+    }
+    cache.order.push_back(key.clone());
+    cache.entries.insert(key, value);
+}
+
+async fn singleflight<T, F, Fut>(
+    slots: &Mutex<HashMap<String, FlightSlot<T>>>,
+    key: String,
+    label: &str,
+    fetch: F,
+) -> Result<T>
+where
+    T: Clone,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let slot = {
+        let mut map = slots.lock().unwrap();
+        map.entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None)))
+            .clone()
+    };
+    let mut guard = slot.lock().await;
+    if let Some(existing) = guard.as_ref() {
+        log_poi("wait", &format!("api {label} (same request in-flight)"));
+        return match existing {
+            Ok(value) => Ok(value.clone()),
+            Err(err) => anyhow::bail!("{err}"),
+        };
+    }
+    let result = fetch().await;
+    *guard = Some(match &result {
+        Ok(value) => Ok(value.clone()),
+        Err(err) => Err(err.to_string()),
+    });
+    drop(guard);
+    slots.lock().unwrap().remove(&key);
+    result
+}
+
+async fn amap_get_text(client: &Client, url: &str, label: &str) -> Result<String> {
+    let id = AMAP_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    let started = Instant::now();
+    log_poi("network", &format!("api #{id} {label}"));
+    let resp = match client.get(url).send().await {
+        Ok(resp) => resp,
+        Err(err) if err.is_timeout() => {
+            log_poi(
+                "network",
+                &format!(
+                    "api #{id} timeout {label} {}ms",
+                    started.elapsed().as_millis()
+                ),
+            );
+            anyhow::bail!("高德请求失败: 请求超时");
+        }
+        Err(err) => {
+            log_poi(
+                "network",
+                &format!(
+                    "api #{id} network-error {label} {}ms err={err}",
+                    started.elapsed().as_millis()
+                ),
+            );
+            anyhow::bail!("高德请求失败: 网络错误（{err}）");
+        }
+    };
+    let status = resp.status();
+    let body = resp.text().await.map_err(|err| {
+        log_poi(
+            "network",
+            &format!(
+                "api #{id} read-error {label} {}ms err={err}",
+                started.elapsed().as_millis()
+            ),
+        );
+        anyhow::anyhow!("高德请求失败: 网络读取失败（{err}）")
+    })?;
+    log_poi(
+        "network",
+        &format!(
+            "api #{id} done http={status} bytes={} {}ms",
+            body.len(),
+            started.elapsed().as_millis()
+        ),
+    );
+    Ok(body)
+}
+
+pub async fn load_city_districts(
+    storage_root: &Path,
+    amap_key: &str,
+    city_code: &str,
+) -> Result<Vec<DistrictRef>> {
+    if let Some(list) = read_city_districts_cache(storage_root, city_code) {
+        log_poi(
+            "cached",
+            &format!("api districts city={city_code} count={}", list.len()),
+        );
+        return Ok(list);
+    }
+    log_poi("network", &format!("api districts city={city_code}"));
+    let key = city_code.to_string();
+    let amap_key = amap_key.to_string();
+    let root = storage_root.to_path_buf();
+    let label = format!("districts city={key}");
+    singleflight(&DISTRICT_FLIGHT, key.clone(), &label, || async move {
+        let list = fetch_city_districts(&amap_key, &key).await?;
+        write_city_districts_cache(&root, &key, &list)?;
+        Ok(list)
+    })
+    .await
+}
+
+pub async fn load_district_streets(
+    storage_root: &Path,
+    amap_key: &str,
+    district_code: &str,
+) -> Result<Vec<DistrictRef>> {
+    load_district_streets_logged(storage_root, amap_key, district_code, true).await
+}
+
+async fn load_district_streets_logged(
+    storage_root: &Path,
+    amap_key: &str,
+    district_code: &str,
+    log_cached: bool,
+) -> Result<Vec<DistrictRef>> {
+    if let Some(list) = read_district_streets_cache(storage_root, district_code) {
+        if log_cached {
+            log_poi(
+                "cached",
+                &format!("api streets district={district_code} count={}", list.len()),
+            );
+        }
+        return Ok(list);
+    }
+    log_poi("network", &format!("api streets district={district_code}"));
+    let key = district_code.to_string();
+    let amap_key = amap_key.to_string();
+    let root = storage_root.to_path_buf();
+    let label = format!("streets district={key}");
+    singleflight(&STREET_FLIGHT, key.clone(), &label, || async move {
+        let list = fetch_district_streets(&amap_key, &key).await?;
+        write_district_streets_cache(&root, &key, &list)?;
+        Ok(list)
+    })
+    .await
+}
+
+pub async fn load_city_center(
+    storage_root: &Path,
+    amap_key: &str,
+    city_code: &str,
+    from_pois: Option<[f64; 2]>,
+) -> Result<[f64; 2]> {
+    if let Some(center) = read_city_center_cache(storage_root, city_code) {
+        log_poi("cached", &format!("api center city={city_code}"));
+        return Ok(center);
+    }
+    if let Some(center) = from_pois {
+        log_poi(
+            "cached",
+            &format!("api center city={city_code} (from db spots)"),
+        );
+        write_city_center_cache(storage_root, city_code, center)?;
+        return Ok(center);
+    }
+    log_poi("network", &format!("api center city={city_code}"));
+    let key = city_code.to_string();
+    let amap_key = amap_key.to_string();
+    let root = storage_root.to_path_buf();
+    let label = format!("center city={key}");
+    singleflight(&CENTER_FLIGHT, key.clone(), &label, || async move {
+        let (lng, lat) = fetch_city_center(&amap_key, &key).await?;
+        let center = [lng, lat];
+        write_city_center_cache(&root, &key, center)?;
+        Ok(center)
+    })
+    .await
+}
+
+const MAX_CONCURRENT_POI_REQUESTS: usize = 1;
 const MAX_PAGES_PER_KEYWORD: u32 = 3;
+const AROUND_RADIUS_METERS: u32 = 15_000;
+const AMAP_QPS_RETRY_ATTEMPTS: u32 = 5;
+const KEYWORD_INCOMPLETE_RETRIES: u32 = 3;
+const KEYWORD_RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
+const CITY_SWEEP_RETRY_DELAY_MS: u64 = 5_000;
+const DEBUG_CACHE_CHECK_EVERY: usize = 20;
 
 const POI_KEYWORDS: &[&str] = &[
     "风景名胜",
+    "公园",
     "森林公园",
     "自然保护区",
     "地质公园",
@@ -31,193 +345,528 @@ const POI_KEYWORDS: &[&str] = &[
     "自然风景",
 ];
 
-struct PageJob {
-    keyword: String,
-    page: u32,
-}
-
 struct PageFetchResult {
-    keyword: String,
     page: u32,
     pois: Vec<AmapPoi>,
     elapsed_ms: u128,
 }
 
-pub async fn fetch_city_poi_network(
-    regions: &Regions,
-    amap_key: &str,
-    city_code: &str,
-) -> Result<Vec<PoiRecord>> {
-    fetch_city_poi_network_with(regions, amap_key, city_code, |_| Ok(())).await
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PoiFetchDoneKey {
+    district: String,
+    street: String,
+    keyword: String,
 }
 
-pub async fn fetch_city_poi_network_with<F>(
-    regions: &Regions,
-    amap_key: &str,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CityPoiProgress {
+    #[serde(default)]
+    done: Vec<PoiFetchDoneKey>,
+}
+
+impl CityPoiProgress {
+    fn is_done(&self, district: &str, street: &str, keyword: &str) -> bool {
+        self.done.iter().any(|item| {
+            item.district == district && item.street == street && item.keyword == keyword
+        })
+    }
+
+    fn mark_done(&mut self, district: &str, street: &str, keyword: &str) {
+        if self.is_done(district, street, keyword) {
+            return;
+        }
+        self.done.push(PoiFetchDoneKey {
+            district: district.to_string(),
+            street: street.to_string(),
+            keyword: keyword.to_string(),
+        });
+    }
+
+    fn clear_district(&mut self, district: &str) {
+        self.done.retain(|item| item.district != district);
+    }
+}
+
+fn street_search_keyword(street_name: &str, keyword: &str) -> String {
+    let street = street_name.trim();
+    if street.is_empty() {
+        keyword.to_string()
+    } else {
+        format!("{street} {keyword}")
+    }
+}
+
+fn amap_types_for_keyword(keyword: &str) -> Option<&'static str> {
+    match keyword {
+        "风景名胜" | "自然保护区" | "地质公园" | "湿地" | "自然风景" => Some("110000"),
+        "公园" => Some("110100|110101|110103|110105"),
+        "森林公园" => Some("110101"),
+        "山峰" => Some("190401"),
+        "湖泊" => Some("190405"),
+        _ => None,
+    }
+}
+
+fn search_query_for_keyword(street_name: &str, keyword: &str) -> (String, Option<&'static str>) {
+    let types = amap_types_for_keyword(keyword);
+    if types.is_some() {
+        (keyword.to_string(), types)
+    } else {
+        (street_search_keyword(street_name, keyword), types)
+    }
+}
+
+fn street_search_units(district: &DistrictRef, streets: &[DistrictRef]) -> Vec<DistrictRef> {
+    if streets.is_empty() {
+        vec![district.clone()]
+    } else {
+        streets.to_vec()
+    }
+}
+
+fn should_debug_abort(
+    debug: bool,
+    ingest_count: usize,
+    poi_already_cached: bool,
+    keyword_done: bool,
+) -> bool {
+    debug
+        && ingest_count > 0
+        && ingest_count % DEBUG_CACHE_CHECK_EVERY == 0
+        && poi_already_cached
+        && keyword_done
+}
+
+fn debug_abort_message(poi: &PoiRecord, district: &str, street: &str, keyword: &str) -> String {
+    format!(
+        "cached POI pulled again after street keyword already done poi_id={} name={} city={} district={} street={} keyword={}",
+        poi.poi_id, poi.name, poi.city_code, district, street, keyword
+    )
+}
+
+fn ingest_amap_pois<F>(
+    pois: Vec<AmapPoi>,
+    page: u32,
     city_code: &str,
-    mut on_batch: F,
-) -> Result<Vec<PoiRecord>>
+    city_name: &str,
+    province_name: &str,
+    search_adcode: &str,
+    district_name: &str,
+    street_name: &str,
+    keyword: &str,
+    seen_ids: &mut HashSet<String>,
+    collected: &mut Vec<PoiRecord>,
+    on_batch: &mut F,
+) -> Result<bool>
 where
     F: FnMut(&[PoiRecord]) -> Result<()>,
+{
+    let empty_page = pois.is_empty();
+    let mut batch = Vec::new();
+    for p in pois {
+        if !amap_poi_in_search_area(&p, search_adcode, district_name, city_code, city_name) {
+            if poi_debug_enabled() {
+                eprintln!(
+                    "[poi] skip out-of-area city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} id={} name={} adcode={} cityname={}",
+                    p.id, p.name, p.adcode, p.cityname
+                );
+            }
+            continue;
+        }
+        let poi = map_amap_poi(&p, city_code, city_name, province_name);
+        if poi.latitude == 0.0 && poi.longitude == 0.0 {
+            continue;
+        }
+        if is_secondary_poi_name(&poi.name) {
+            if poi_debug_enabled() {
+                eprintln!(
+                    "[poi] skip sub-poi city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} id={} name={}",
+                    poi.poi_id, poi.name
+                );
+            }
+            continue;
+        }
+        if is_non_nature_poi(&poi) {
+            if poi_debug_enabled() {
+                eprintln!(
+                    "[poi] skip non-nature city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} id={} name={} types={}",
+                    poi.poi_id, poi.name, poi.types
+                );
+            }
+            continue;
+        }
+        if seen_ids.insert(poi.poi_id.clone()) {
+            if poi_debug_enabled() {
+                eprintln!(
+                    "[poi] poi ready city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} id={} name={}",
+                    poi.poi_id, poi.name
+                );
+            }
+            collected.push(poi.clone());
+            batch.push(poi);
+        } else if !poi.cover_url.is_empty() {
+            if let Some(existing) = collected.iter_mut().find(|item| item.poi_id == poi.poi_id) {
+                let merged = merge_cover_url(&existing.cover_url, &poi.cover_url);
+                if merged != existing.cover_url {
+                    existing.cover_url = merged;
+                    batch.push(existing.clone());
+                }
+            }
+        }
+    }
+    if !batch.is_empty() {
+        on_batch(&batch)?;
+    }
+    Ok(empty_page)
+}
+
+fn valid_search_center(center: [f64; 2]) -> Option<[f64; 2]> {
+    if center[0] == 0.0 && center[1] == 0.0 {
+        None
+    } else {
+        Some(center)
+    }
+}
+
+async fn fetch_pois_for_keyword<F, A>(
+    amap_key: &str,
+    city_code: &str,
+    city_name: &str,
+    province_name: &str,
+    search_adcode: &str,
+    district_name: &str,
+    street_name: &str,
+    keyword: &str,
+    search_center: Option<[f64; 2]>,
+    mut should_abort: A,
+    mut on_batch: F,
+) -> Result<(Vec<PoiRecord>, bool)>
+where
+    F: FnMut(&[PoiRecord]) -> Result<()>,
+    A: FnMut() -> bool,
 {
     if amap_key.is_empty() {
         anyhow::bail!("高德 API Key 未配置");
     }
 
-    let (province_name, city_name) = regions
-        .find_city(city_code)
-        .ok_or_else(|| anyhow::anyhow!("unknown city code {}", city_code))?;
+    let (query, types) = search_query_for_keyword(street_name, keyword);
+    if poi_debug_enabled() {
+        let area_label = if street_name.is_empty() {
+            if district_name.is_empty() {
+                city_name.to_string()
+            } else {
+                format!("{city_name}/{district_name}")
+            }
+        } else if district_name.is_empty() {
+            format!("{city_name}/{street_name}")
+        } else {
+            format!("{city_name}/{district_name}/{street_name}")
+        };
+        eprintln!(
+            "[poi] fetch start city={city_code} search={search_adcode} ({province_name}/{area_label}) keyword={keyword} query={query} concurrency={MAX_CONCURRENT_POI_REQUESTS}"
+        );
+    }
 
-    eprintln!(
-        "[poi] fetch start city={city_code} ({province_name}/{city_name}) keywords={} concurrency={MAX_CONCURRENT_POI_REQUESTS}",
-        POI_KEYWORDS.len()
-    );
-
-    let client = Client::builder().timeout(std::time::Duration::from_secs(15)).build()?;
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
     let mut collected = Vec::new();
     let mut seen_ids = HashSet::new();
+    let mut complete = true;
 
-    let mut pending: VecDeque<PageJob> = POI_KEYWORDS
-        .iter()
-        .map(|keyword| PageJob {
-            keyword: (*keyword).to_string(),
-            page: 1,
-        })
-        .collect();
-    let mut in_flight = JoinSet::new();
-
-    while !pending.is_empty() || !in_flight.is_empty() {
-        while in_flight.len() < MAX_CONCURRENT_POI_REQUESTS {
-            let Some(job) = pending.pop_front() else {
-                break;
-            };
-            let client = client.clone();
-            let amap_key = amap_key.to_string();
-            let city_code_owned = city_code.to_string();
-            let keyword = job.keyword.clone();
-            let page = job.page;
-            in_flight.spawn(async move {
-                fetch_amap_page(&client, &amap_key, &city_code_owned, &keyword, page).await
-            });
+    for page in 1..=MAX_PAGES_PER_KEYWORD {
+        if should_abort() {
+            eprintln!(
+                "[poi] abort fetch city={city_code} search={search_adcode} street={street_name} keyword={keyword}"
+            );
+            complete = false;
+            break;
         }
 
-        let Some(joined) = in_flight.join_next().await else {
-            break;
-        };
-
         let PageFetchResult {
-            keyword,
             page,
             pois,
             elapsed_ms,
-        } = joined??;
+        } = match fetch_amap_page(&client, amap_key, search_adcode, &query, types, page).await {
+            Ok(result) => result,
+            Err(err) => {
+                let message = err.to_string();
+                eprintln!(
+                    "[poi] skip failed request city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page}: {err:#}"
+                );
+                if is_unrecoverable_amap_error(&message) {
+                    return Err(err);
+                }
+                complete = false;
+                break;
+            }
+        };
 
-        eprintln!(
-            "[poi] response city={city_code} keyword={keyword} page={page} count={} ({elapsed_ms}ms)",
-            pois.len()
-        );
-
-        if !pois.is_empty() && page < MAX_PAGES_PER_KEYWORD {
-            pending.push_back(PageJob {
-                keyword: keyword.clone(),
-                page: page + 1,
-            });
+        if poi_debug_enabled() {
+            eprintln!(
+                "[poi] response city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} count={} ({elapsed_ms}ms)",
+                pois.len()
+            );
         }
 
-        let mut batch = Vec::new();
-        for p in pois {
-            if !amap_poi_in_city(&p, city_code, &city_name) {
-                eprintln!(
-                    "[poi] skip out-of-city city={city_code} keyword={keyword} page={page} id={} name={} adcode={} cityname={}",
-                    p.id, p.name, p.adcode, p.cityname
-                );
-                continue;
-            }
-            let poi = map_amap_poi(&p, city_code, &city_name, &province_name);
-            if poi.latitude == 0.0 && poi.longitude == 0.0 {
-                continue;
-            }
-            if is_secondary_poi_name(&poi.name) {
-                eprintln!(
-                    "[poi] skip sub-poi city={city_code} keyword={keyword} page={page} id={} name={}",
-                    poi.poi_id, poi.name
-                );
-                continue;
-            }
-            if seen_ids.insert(poi.poi_id.clone()) {
-                eprintln!(
-                    "[poi] poi ready city={city_code} keyword={keyword} page={page} id={} name={}",
-                    poi.poi_id, poi.name
-                );
-                collected.push(poi.clone());
-                batch.push(poi);
-            } else if !poi.cover_url.is_empty() {
-                if let Some(existing) = collected.iter_mut().find(|item| item.poi_id == poi.poi_id) {
-                    let merged = merge_cover_url(&existing.cover_url, &poi.cover_url);
-                    if merged != existing.cover_url {
-                        existing.cover_url = merged;
-                        batch.push(existing.clone());
+        let empty_page = ingest_amap_pois(
+            pois,
+            page,
+            city_code,
+            city_name,
+            province_name,
+            search_adcode,
+            district_name,
+            street_name,
+            keyword,
+            &mut seen_ids,
+            &mut collected,
+            &mut on_batch,
+        )?;
+        if should_abort() {
+            complete = false;
+            break;
+        }
+        if empty_page {
+            break;
+        }
+    }
+
+    let around_center = if keyword == "公园" {
+        search_center.and_then(valid_search_center)
+    } else {
+        None
+    };
+    if complete {
+        if let Some(center) = around_center {
+            for page in 1..=MAX_PAGES_PER_KEYWORD {
+                if should_abort() {
+                    complete = false;
+                    break;
+                }
+                let PageFetchResult {
+                    page,
+                    pois,
+                    elapsed_ms,
+                } = match fetch_amap_around(&client, amap_key, center, &query, types, page).await {
+                    Ok(result) => result,
+                    Err(err) => {
+                        let message = err.to_string();
+                        eprintln!(
+                            "[poi] skip failed around city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page}: {err:#}"
+                        );
+                        if is_unrecoverable_amap_error(&message) {
+                            return Err(err);
+                        }
+                        complete = false;
+                        break;
                     }
+                };
+                if poi_debug_enabled() {
+                    eprintln!(
+                        "[poi] around city={city_code} search={search_adcode} street={street_name} keyword={keyword} page={page} count={} ({elapsed_ms}ms)",
+                        pois.len()
+                    );
+                }
+                let empty_page = ingest_amap_pois(
+                    pois,
+                    page,
+                    city_code,
+                    city_name,
+                    province_name,
+                    search_adcode,
+                    district_name,
+                    street_name,
+                    keyword,
+                    &mut seen_ids,
+                    &mut collected,
+                    &mut on_batch,
+                )?;
+                if should_abort() {
+                    complete = false;
+                    break;
+                }
+                if empty_page {
+                    break;
                 }
             }
         }
-        if !batch.is_empty() {
-            on_batch(&batch)?;
-        }
     }
 
-    if collected.is_empty() {
-        anyhow::bail!(
-            "未找到该城市的自然景点 POI。请确认高德 Key 已开通「Web 服务」权限（仅 JS API 无法拉取 POI）"
-        );
-    }
+    Ok((collected, complete))
+}
 
-    Ok(collected)
+fn is_amap_qps_limit(info: &str) -> bool {
+    info.contains("CUQPS_HAS_EXCEEDED_THE_LIMIT") || info.contains("CQPS_HAS_EXCEEDED_THE_LIMIT")
 }
 
 async fn fetch_amap_page(
     client: &Client,
     amap_key: &str,
-    city_code: &str,
+    search_adcode: &str,
     keyword: &str,
+    types: Option<&str>,
     page: u32,
 ) -> Result<PageFetchResult> {
-    let started = Instant::now();
-    let search_city = amap_search_adcode(city_code);
+    let types_q = types
+        .map(|value| format!("&types={}", urlencoding::encode(value)))
+        .unwrap_or_default();
     let url = format!(
-        "https://restapi.amap.com/v3/place/text?key={}&keywords={}&city={}&citylimit=true&offset=25&page={}&extensions=all",
+        "https://restapi.amap.com/v3/place/text?key={}&keywords={}&city={}&citylimit=true&offset=25&page={}{}&extensions=all",
         amap_key,
         urlencoding::encode(keyword),
-        search_city,
+        search_adcode,
+        page,
+        types_q
+    );
+    let mut delay_ms = 400u64;
+    let mut last_err = None;
+    for attempt in 1..=AMAP_QPS_RETRY_ATTEMPTS {
+        let started = Instant::now();
+        let label =
+            format!("place search={search_adcode} keyword={keyword} page={page} attempt={attempt}");
+        let body = amap_get_text(client, &url, &label).await?;
+        let elapsed_ms = started.elapsed().as_millis();
+        let resp: AmapPlaceResponse = serde_json::from_str(&body).map_err(|err| {
+            eprintln!(
+                "[poi] parse error search={search_adcode} keyword={keyword} page={page}: {err} ({elapsed_ms}ms)"
+            );
+            anyhow::anyhow!("高德 POI 请求失败: 响应无法解析（{err}）")
+        })?;
+        if resp.status == "1" {
+            return Ok(PageFetchResult {
+                page,
+                pois: resp.pois.unwrap_or_default(),
+                elapsed_ms,
+            });
+        }
+        let info = resp.info.unwrap_or_else(|| "unknown".into());
+        eprintln!(
+            "[poi] api error search={search_adcode} keyword={keyword} info={info} ({elapsed_ms}ms)"
+        );
+        if is_amap_qps_limit(&info) && attempt < AMAP_QPS_RETRY_ATTEMPTS {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            delay_ms = (delay_ms * 2).min(8_000);
+            continue;
+        }
+        last_err = Some(info);
+        break;
+    }
+    anyhow::bail!(
+        "{}",
+        describe_amap_error(
+            "高德 POI 请求",
+            &last_err.unwrap_or_else(|| "unknown".into())
+        )
+    )
+}
+
+async fn fetch_amap_around(
+    client: &Client,
+    amap_key: &str,
+    location: [f64; 2],
+    keyword: &str,
+    types: Option<&str>,
+    page: u32,
+) -> Result<PageFetchResult> {
+    let types_q = types
+        .map(|value| format!("&types={}", urlencoding::encode(value)))
+        .unwrap_or_default();
+    let keywords_q = if keyword.trim().is_empty() {
+        String::new()
+    } else {
+        format!("&keywords={}", urlencoding::encode(keyword))
+    };
+    let url = format!(
+        "https://restapi.amap.com/v3/place/around?key={}&location={},{}{}{}&radius={}&offset=25&page={}&extensions=all",
+        amap_key,
+        location[0],
+        location[1],
+        keywords_q,
+        types_q,
+        AROUND_RADIUS_METERS,
         page
     );
-    eprintln!("[poi] request city={city_code} search_city={search_city} keyword={keyword} page={page}");
-    let body = match client.get(&url).send().await {
-        Ok(resp) => resp
-            .text()
-            .await
-            .map_err(|err| anyhow::anyhow!("高德 POI 请求失败: 网络读取失败（{err}）"))?,
-        Err(err) if err.is_timeout() => anyhow::bail!("高德 POI 请求失败: 请求超时"),
-        Err(err) => anyhow::bail!("高德 POI 请求失败: 网络错误（{err}）"),
-    };
-    let elapsed_ms = started.elapsed().as_millis();
-    let resp: AmapPlaceResponse = serde_json::from_str(&body).map_err(|err| {
-        eprintln!(
-            "[poi] parse error city={city_code} keyword={keyword} page={page}: {err} ({elapsed_ms}ms)"
+    let mut delay_ms = 400u64;
+    let mut last_err = None;
+    for attempt in 1..=AMAP_QPS_RETRY_ATTEMPTS {
+        let started = Instant::now();
+        let label = format!(
+            "around loc={},{} keyword={keyword} page={page} attempt={attempt}",
+            location[0], location[1]
         );
-        anyhow::anyhow!("高德 POI 请求失败: 响应无法解析（{err}）")
-    })?;
-    if resp.status != "1" {
+        let body = amap_get_text(client, &url, &label).await?;
+        let elapsed_ms = started.elapsed().as_millis();
+        let resp: AmapPlaceResponse = serde_json::from_str(&body).map_err(|err| {
+            eprintln!(
+                "[poi] parse error around loc={},{} keyword={keyword} page={page}: {err} ({elapsed_ms}ms)",
+                location[0], location[1]
+            );
+            anyhow::anyhow!("高德 POI 请求失败: 响应无法解析（{err}）")
+        })?;
+        if resp.status == "1" {
+            return Ok(PageFetchResult {
+                page,
+                pois: resp.pois.unwrap_or_default(),
+                elapsed_ms,
+            });
+        }
         let info = resp.info.unwrap_or_else(|| "unknown".into());
-        eprintln!("[poi] api error city={city_code} keyword={keyword} info={info} ({elapsed_ms}ms)");
-        anyhow::bail!("{}", describe_amap_error("高德 POI 请求", &info));
+        eprintln!(
+            "[poi] api error around loc={},{} keyword={keyword} info={info} ({elapsed_ms}ms)",
+            location[0], location[1]
+        );
+        if is_amap_qps_limit(&info) && attempt < AMAP_QPS_RETRY_ATTEMPTS {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            delay_ms = (delay_ms * 2).min(8_000);
+            continue;
+        }
+        last_err = Some(info);
+        break;
     }
-    Ok(PageFetchResult {
-        keyword: keyword.to_string(),
-        page,
-        pois: resp.pois.unwrap_or_default(),
-        elapsed_ms,
-    })
+    anyhow::bail!(
+        "{}",
+        describe_amap_error(
+            "高德周边 POI 请求",
+            &last_err.unwrap_or_else(|| "unknown".into())
+        )
+    )
+}
+
+fn daily_prefetch_has_enough(app: &AppHandle) -> bool {
+    let state = app.state::<crate::state::AppState>();
+    let Ok(recommendation) = state.with_config(|c| c.recommendation.clone()) else {
+        return false;
+    };
+    match state.with_db(|db| daily_candidate_count(db, &state.regions, &recommendation)) {
+        Ok(count) => daily_candidate_pool_enough(count),
+        Err(_) => false,
+    }
+}
+
+fn should_abort_city_fetch(
+    city_code: &str,
+    cancellable: bool,
+    stop_when_daily_enough: bool,
+    app: &AppHandle,
+) -> bool {
+    (cancellable && poi_fetch_superseded(city_code))
+        || (stop_when_daily_enough && daily_prefetch_has_enough(app))
+}
+
+fn finish_daily_prefetch_if_enough(app: &AppHandle, stop_when_daily_enough: bool) -> bool {
+    if !stop_when_daily_enough || !daily_prefetch_has_enough(app) {
+        return false;
+    }
+    log_poi(
+        "skip",
+        "daily pool has more than 10 spots, stop prefetch",
+    );
+    let state = app.state::<crate::state::AppState>();
+    if let Ok(recommendation) = state.with_config(|c| c.recommendation.clone()) {
+        let _ = state.with_db(|db| try_lock_after_poi_fetch(db, &state.regions, &recommendation));
+    }
+    true
 }
 
 fn emit_city_progress(app: &AppHandle, city_code: &str, batch_count: usize, city_total: usize) {
@@ -231,16 +880,43 @@ fn emit_city_progress(app: &AppHandle, city_code: &str, batch_count: usize, city
 }
 
 pub fn spawn_city_poi_fetch(app: AppHandle, city_code: String, rebuild: bool) -> bool {
+    spawn_city_poi_fetch_with(app, city_code, rebuild, false, false, None)
+}
+
+pub fn spawn_city_poi_fetch_with(
+    app: AppHandle,
+    city_code: String,
+    rebuild: bool,
+    cancellable: bool,
+    stop_when_daily_enough: bool,
+    district_code: Option<String>,
+) -> bool {
+    let focus = normalize_district_code(district_code.as_deref());
     {
         let mut running = CITY_FETCH_RUNNING.lock().unwrap();
         if running.contains(&city_code) {
-            eprintln!("[poi] city fetch already running code={city_code}");
+            if let Some(district) = focus.as_deref() {
+                narrow_wanted_poi_district(&city_code, district);
+                log_poi(
+                    "skip",
+                    &format!("city {city_code} fetch=already-running focus={district}"),
+                );
+            } else {
+                log_poi("skip", &format!("city {city_code} fetch=already-running"));
+            }
             return false;
         }
         running.insert(city_code.clone());
     }
 
-    eprintln!("[poi] city fetch spawn code={city_code} rebuild={rebuild}");
+    log_poi(
+        "start",
+        &format!(
+            "city {city_code} spawn rebuild={rebuild} cancellable={cancellable} district={}",
+            focus.as_deref().unwrap_or("all")
+        ),
+    );
+    set_wanted_poi_scope(&city_code, focus.as_deref());
     tauri::async_runtime::spawn(async move {
         let result: Result<usize> = async {
             let state = app.state::<crate::state::AppState>();
@@ -249,47 +925,456 @@ pub fn spawn_city_poi_fetch(app: AppHandle, city_code: String, rebuild: bool) ->
             if amap_key.is_empty() {
                 anyhow::bail!("高德 API Key 未配置，请在设置中填写");
             }
+            if finish_daily_prefetch_if_enough(&app, stop_when_daily_enough) {
+                return Ok(0);
+            }
+
+            let (province_name, city_name) = state
+                .regions
+                .find_city(&city_code)
+                .ok_or_else(|| anyhow::anyhow!("unknown city code {}", city_code))?;
+
+            let districts = load_city_districts(&root, &amap_key, &city_code).await?;
+
+            let units = poi_search_units(&city_code, &districts);
 
             if rebuild {
-                state.with_db(|db| db.delete_poi_by_city(&city_code))?;
+                if let Some(district) = focus.as_deref() {
+                    state.with_db(|db| db.delete_poi_by_district(district))?;
+                    let _ = delete_district_pois_cache(&root, district);
+                    let mut progress = read_city_poi_progress(&root, &city_code).unwrap_or_default();
+                    progress.clear_district(district);
+                    write_city_poi_progress(&root, &city_code, &progress)?;
+                    let _ = delete_city_poi_format(&root, &city_code);
+                } else {
+                    state.with_db(|db| db.delete_poi_by_city(&city_code))?;
+                    for unit in &units {
+                        let _ = delete_district_pois_cache(&root, &unit.code);
+                    }
+                    let _ = delete_city_poi_progress(&root, &city_code);
+                    let _ = delete_city_poi_format(&root, &city_code);
+                    let _ = delete_legacy_city_poi_backup(&root, &city_code);
+                }
             }
+
+            let mut progress = if rebuild {
+                CityPoiProgress::default()
+            } else {
+                read_city_poi_progress(&root, &city_code).unwrap_or_default()
+            };
+            let cached_spots = state
+                .with_db(|db| db.get_pois_by_city(&city_code))
+                .map(|pois| pois.len())
+                .unwrap_or(0);
+            let fetch_mode = if rebuild {
+                "rebuild"
+            } else if city_poi_caches_complete(&root, &city_code) {
+                "skip-complete"
+            } else if progress.done.is_empty() {
+                "fresh"
+            } else {
+                "resume"
+            };
+            log_poi(
+                if fetch_mode == "fresh" || fetch_mode == "rebuild" {
+                    "network"
+                } else if fetch_mode == "skip-complete" {
+                    "cached"
+                } else {
+                    "resume"
+                },
+                &format!(
+                    "city {city_code} {city_name} spots={cached_spots}({}) fetch={fetch_mode} done_keywords={} districts={}",
+                    if cached_spots > 0 { "cached/db" } else { "empty" },
+                    progress.done.len(),
+                    units.len()
+                ),
+            );
 
             let fetched_at = chrono::Local::now().to_rfc3339();
             let mut city_total = 0usize;
+            let mut ingest_count = 0usize;
             let city_code_ref = city_code.as_str();
+            let mut collected: Vec<PoiRecord> = Vec::new();
+            let mut seen_ids = HashSet::new();
+            let debug = poi_debug_enabled();
+            let resume = fetch_mode == "resume";
+            let mut city_pass = 0u32;
+            let mut all_units_finished;
 
-            let collected = fetch_city_poi_network_with(
-                &state.regions,
-                &amap_key,
-                city_code_ref,
-                |batch| {
-                    state.with_db(|db| {
-                        for poi in batch {
-                            db.upsert_poi(poi, &fetched_at)?;
-                        }
-                        Ok(())
-                    })?;
-                    city_total += batch.len();
-                    eprintln!(
-                        "[poi] persisted city={city_code_ref} new={} total={city_total}",
-                        batch.len()
+            loop {
+                city_pass += 1;
+                all_units_finished = true;
+                let mut incomplete_keywords = 0usize;
+
+                for district in &units {
+                    if should_abort_city_fetch(
+                        &city_code,
+                        cancellable,
+                        stop_when_daily_enough,
+                        &app,
+                    ) {
+                        eprintln!("[poi] abort remaining districts city={city_code}");
+                        all_units_finished = false;
+                        break;
+                    }
+                    if poi_district_unwanted(&city_code, &district.code) {
+                        log_poi(
+                            "skip",
+                            &format!(
+                                "district {city_name}/{} (not current explore place)",
+                                district.name
+                            ),
+                        );
+                        continue;
+                    }
+
+                    let streets =
+                        load_district_streets_logged(&root, &amap_key, &district.code, false).await?;
+                    let street_units = street_search_units(district, &streets);
+                    let search_adcode = search_adcode_for_unit(&city_code, district);
+                    if all_street_keywords_done(&progress, district, &street_units) {
+                        log_poi(
+                            "cached",
+                            &format!(
+                                "district {city_name}/{} streets={} keywords={} (already fetched)",
+                                district.name,
+                                street_units.len(),
+                                street_units.len() * POI_KEYWORDS.len()
+                            ),
+                        );
+                        continue;
+                    }
+                    log_poi(
+                        keyword_log_kind(resume, city_pass, 0),
+                        &format!(
+                            "district {city_name}/{} streets={}",
+                            district.name,
+                            street_units.len()
+                        ),
                     );
-                    emit_city_progress(&app, city_code_ref, batch.len(), city_total);
-                    Ok(())
-                },
-            )
-            .await?;
 
-            write_poi_backup(&root, city_code_ref, &collected)?;
-            if let Some(center) = median_poi_center(&collected) {
-                let _ = write_city_center_cache(&root, city_code_ref, center);
+                    let mut district_part: Vec<PoiRecord> = Vec::new();
+                    let mut district_ids = HashSet::new();
+                    let mut cached_street_names: Vec<String> = Vec::new();
+
+                    'streets: for street in &street_units {
+                        if should_abort_city_fetch(
+                            &city_code,
+                            cancellable,
+                            stop_when_daily_enough,
+                            &app,
+                        ) || poi_district_unwanted(&city_code, &district.code)
+                        {
+                            eprintln!("[poi] abort remaining streets city={city_code}");
+                            all_units_finished = false;
+                            break 'streets;
+                        }
+                        let remaining_keywords =
+                            pending_keywords(&progress, &district.code, &street.name);
+                        let cached_keywords = POI_KEYWORDS.len() - remaining_keywords.len();
+                        if remaining_keywords.is_empty() {
+                            cached_street_names.push(street.name.clone());
+                            continue;
+                        }
+                        if !cached_street_names.is_empty() {
+                            log_poi(
+                                "cached",
+                                &format!(
+                                    "street {city_name}/{} skip={} {}",
+                                    district.name,
+                                    cached_street_names.len(),
+                                    cached_street_names.join(",")
+                                ),
+                            );
+                            cached_street_names.clear();
+                        }
+                        if cached_keywords > 0 {
+                            let skipped_done: Vec<&str> = POI_KEYWORDS
+                                .iter()
+                                .copied()
+                                .filter(|keyword| {
+                                    progress.is_done(&district.code, &street.name, keyword)
+                                })
+                                .collect();
+                            log_poi(
+                                "cached",
+                                &format!(
+                                    "keyword {city_name}/{}/{} skip={}",
+                                    district.name,
+                                    street.name,
+                                    skipped_done.join(",")
+                                ),
+                            );
+                            log_poi(
+                                "retry",
+                                &format!(
+                                    "keyword {city_name}/{}/{} remaining={}",
+                                    district.name,
+                                    street.name,
+                                    remaining_keywords.join(",")
+                                ),
+                            );
+                        }
+                        for keyword in POI_KEYWORDS {
+                            if progress.is_done(&district.code, &street.name, keyword) {
+                                continue;
+                            }
+                            if should_abort_city_fetch(
+                                &city_code,
+                                cancellable,
+                                stop_when_daily_enough,
+                                &app,
+                            ) || poi_district_unwanted(&city_code, &district.code)
+                            {
+                                all_units_finished = false;
+                                break 'streets;
+                            }
+
+                            let keyword_done = false;
+                            let district_code = district.code.clone();
+                            let street_name = street.name.clone();
+                            let keyword_owned = (*keyword).to_string();
+                            let mut part = Vec::new();
+                            let mut complete = false;
+                            for attempt in 0..=KEYWORD_INCOMPLETE_RETRIES {
+                                if should_abort_city_fetch(
+                                    &city_code,
+                                    cancellable,
+                                    stop_when_daily_enough,
+                                    &app,
+                                ) || poi_district_unwanted(&city_code, &district.code)
+                                {
+                                    all_units_finished = false;
+                                    break 'streets;
+                                }
+                                let log_kind = keyword_log_kind(resume, city_pass, attempt);
+                                if log_kind == "retry" {
+                                    log_poi(
+                                        "retry",
+                                        &format!(
+                                            "keyword {city_name}/{}/{} {keyword} pass={city_pass} attempt={}",
+                                            district.name,
+                                            street.name,
+                                            attempt + 1
+                                        ),
+                                    );
+                                }
+                                if attempt > 0 {
+                                    let delay_index = (attempt as usize - 1)
+                                        .min(KEYWORD_RETRY_DELAYS_MS.len() - 1);
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        KEYWORD_RETRY_DELAYS_MS[delay_index],
+                                    ))
+                                    .await;
+                                }
+                                let (fetched, done) = fetch_pois_for_keyword(
+                                    &amap_key,
+                                    city_code_ref,
+                                    &city_name,
+                                    &province_name,
+                                    &search_adcode,
+                                    &district.name,
+                                    &street.name,
+                                    keyword,
+                                    valid_search_center(street.center),
+                                    || {
+                                        should_abort_city_fetch(
+                                            &city_code,
+                                            cancellable,
+                                            stop_when_daily_enough,
+                                            &app,
+                                        ) || poi_district_unwanted(&city_code, &district.code)
+                                    },
+                                    |batch| {
+                                        if debug {
+                                            for poi in batch {
+                                                ingest_count += 1;
+                                                if ingest_count % DEBUG_CACHE_CHECK_EVERY != 0 {
+                                                    continue;
+                                                }
+                                                let cached = state.with_db(|db| {
+                                                    db.get_poi_by_id(&poi.poi_id).map(|item| item.is_some())
+                                                })?;
+                                                if should_debug_abort(
+                                                    debug,
+                                                    ingest_count,
+                                                    cached,
+                                                    keyword_done,
+                                                ) {
+                                                    let msg = debug_abort_message(
+                                                        poi,
+                                                        &district_code,
+                                                        &street_name,
+                                                        &keyword_owned,
+                                                    );
+                                                    eprintln!("[poi] debug abort {msg}");
+                                                    std::process::exit(1);
+                                                }
+                                            }
+                                        }
+                                        if batch.is_empty() {
+                                            return Ok(());
+                                        }
+                                        let mut already = 0usize;
+                                        let mut fresh = 0usize;
+                                        state.with_db(|db| {
+                                            for poi in batch {
+                                                if db.get_poi_by_id(&poi.poi_id)?.is_some() {
+                                                    already += 1;
+                                                } else {
+                                                    fresh += 1;
+                                                }
+                                                db.upsert_poi(poi, &fetched_at)?;
+                                            }
+                                            Ok(())
+                                        })?;
+                                        city_total += batch.len();
+                                        log_poi(
+                                            log_kind,
+                                            &format!(
+                                                "spots city={city_code_ref} {district_code}/{street_name} keyword={keyword_owned} upsert={} already={} new={} total={}",
+                                                batch.len(),
+                                                already,
+                                                fresh,
+                                                city_total
+                                            ),
+                                        );
+                                        emit_city_progress(&app, city_code_ref, batch.len(), city_total);
+                                        Ok(())
+                                    },
+                                )
+                                .await?;
+                                part = fetched;
+                                complete = done;
+                                if finish_daily_prefetch_if_enough(&app, stop_when_daily_enough)
+                                {
+                                    return Ok(city_total);
+                                }
+                                if complete {
+                                    break;
+                                }
+                            }
+
+                            for poi in part {
+                                if district_ids.insert(poi.poi_id.clone()) {
+                                    district_part.push(poi.clone());
+                                }
+                                if seen_ids.insert(poi.poi_id.clone()) {
+                                    collected.push(poi);
+                                }
+                            }
+
+                            if complete {
+                                progress.mark_done(&district.code, &street.name, keyword);
+                                write_city_poi_progress(&root, city_code_ref, &progress)?;
+                                if poi_debug_enabled() {
+                                    eprintln!(
+                                        "[poi] keyword done city={city_code} district={} street={} keyword={keyword}",
+                                        district.code, street.name
+                                    );
+                                }
+                            } else {
+                                all_units_finished = false;
+                                incomplete_keywords += 1;
+                                log_poi(
+                                    "retry",
+                                    &format!(
+                                        "keyword incomplete city={city_code} {}/{} {keyword}",
+                                        district.name, street.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if !cached_street_names.is_empty() {
+                        log_poi(
+                            "cached",
+                            &format!(
+                                "street {city_name}/{} skip={} {}",
+                                district.name,
+                                cached_street_names.len(),
+                                cached_street_names.join(",")
+                            ),
+                        );
+                    }
+
+                    if !district_part.is_empty()
+                        && all_street_keywords_done(&progress, district, &street_units)
+                    {
+                        write_district_pois_cache(&root, &district.code, &district_part)?;
+                    }
+                }
+
+                let _ = delete_legacy_city_poi_backup(&root, city_code_ref);
+                if let Some(center) = median_poi_center(&collected) {
+                    let _ = write_city_center_cache(&root, city_code_ref, center);
+                }
+
+                if all_units_finished {
+                    let wanted_district = wanted_poi_scope()
+                        .filter(|scope| scope.city_code == city_code)
+                        .and_then(|scope| scope.district_code);
+                    if let Some(district) = wanted_district.as_deref() {
+                        let still_wanted = units.iter().find(|unit| unit.code == district);
+                        if let Some(district_ref) = still_wanted {
+                            let streets = read_district_streets_cache(&root, district)
+                                .unwrap_or_default();
+                            if !all_street_keywords_done(&progress, district_ref, &streets) {
+                                all_units_finished = false;
+                            }
+                        }
+                    }
+                }
+
+                if all_units_finished {
+                    log_poi(
+                        "cached",
+                        &format!(
+                            "city {city_code_ref} {city_name} fetch=complete spots={} scope={}",
+                            collected.len(),
+                            wanted_poi_scope()
+                                .filter(|scope| scope.city_code == city_code)
+                                .and_then(|scope| scope.district_code)
+                                .as_deref()
+                                .unwrap_or("all")
+                        ),
+                    );
+                    let recommendation = state.with_config(|c| c.recommendation.clone())?;
+                    let _ = state.with_db(|db| {
+                        try_lock_after_poi_fetch(db, &state.regions, &recommendation)
+                    })?;
+                    let city_wide = wanted_poi_scope()
+                        .filter(|scope| scope.city_code == city_code)
+                        .and_then(|scope| scope.district_code)
+                        .is_none();
+                    if city_wide {
+                        write_city_poi_format(&root, city_code_ref, POI_CACHE_FORMAT)?;
+                    }
+                    return Ok(city_total);
+                }
+
+                if finish_daily_prefetch_if_enough(&app, stop_when_daily_enough) {
+                    return Ok(city_total);
+                }
+                if cancellable && poi_fetch_superseded(&city_code) {
+                    return Ok(city_total);
+                }
+
+                if city_total == 0 && collected.is_empty() && progress.done.is_empty() {
+                    anyhow::bail!(
+                        "未找到该城市的自然景点 POI。请确认高德 Key 已开通「Web 服务」权限（仅 JS API 无法拉取 POI）"
+                    );
+                }
+
+                log_poi(
+                    "retry",
+                    &format!(
+                        "city {city_code_ref} {city_name} remaining_keywords={incomplete_keywords} pass={city_pass}"
+                    ),
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(CITY_SWEEP_RETRY_DELAY_MS)).await;
             }
-            eprintln!("[poi] city done code={city_code_ref} total={}", collected.len());
-
-            let recommendation = state.with_config(|c| c.recommendation.clone())?;
-            let _ = state.with_db(|db| try_lock_after_poi_fetch(db, &state.regions, &recommendation))?;
-
-            Ok(collected.len())
         }
         .await;
 
@@ -330,12 +1415,28 @@ pub async fn fetch_city_center(amap_key: &str, city_code: &str) -> Result<(f64, 
 }
 
 pub async fn fetch_city_districts(amap_key: &str, city_code: &str) -> Result<Vec<DistrictRef>> {
-    let mut districts = collect_county_districts(&fetch_amap_districts(amap_key, city_code, 1).await?, city_code);
+    let mut districts = collect_county_districts(
+        &fetch_amap_districts(amap_key, city_code, 1).await?,
+        city_code,
+    );
     if districts.is_empty() {
-        districts = collect_county_districts(&fetch_amap_districts(amap_key, city_code, 2).await?, city_code);
+        districts = collect_county_districts(
+            &fetch_amap_districts(amap_key, city_code, 2).await?,
+            city_code,
+        );
     }
     districts.sort_by(|a, b| a.code.cmp(&b.code));
     Ok(districts)
+}
+
+pub async fn fetch_district_streets(
+    amap_key: &str,
+    district_code: &str,
+) -> Result<Vec<DistrictRef>> {
+    let items = fetch_amap_districts(amap_key, district_code, 1).await?;
+    let mut streets = collect_streets(&items);
+    streets.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(streets)
 }
 
 pub async fn locate_province_from_amap(
@@ -353,11 +1454,14 @@ pub async fn locate_province_from_amap(
 }
 
 async fn fetch_province_by_regeo(amap_key: &str, longitude: f64, latitude: f64) -> Result<String> {
-    let client = Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
     let url = format!(
         "https://restapi.amap.com/v3/geocode/regeo?location={longitude},{latitude}&extensions=base&key={amap_key}"
     );
-    let body = client.get(&url).send().await?.text().await?;
+    let label = format!("regeo-province loc={longitude:.4},{latitude:.4}");
+    let body = amap_get_text(&client, &url, &label).await?;
     let resp: AmapRegeoResponse = serde_json::from_str(&body)?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
@@ -365,7 +1469,8 @@ async fn fetch_province_by_regeo(amap_key: &str, longitude: f64, latitude: f64) 
     }
     let province = resp
         .regeocode
-        .map(|r| r.address_component.province)
+        .and_then(|r| r.address_component)
+        .map(|c| c.province)
         .unwrap_or_default();
     if province.is_empty() {
         anyhow::bail!("无法根据坐标识别省份");
@@ -380,7 +1485,7 @@ async fn fetch_province_by_ip(amap_key: &str) -> Result<String> {
         .build()?;
     let key = urlencoding::encode(amap_key.trim());
     let url = format!("https://restapi.amap.com/v3/ip?key={key}");
-    let body = client.get(&url).send().await?.text().await?;
+    let body = amap_get_text(&client, &url, "ip").await?;
     let resp: AmapIpResponse = serde_json::from_str(&body)?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
@@ -392,22 +1497,101 @@ async fn fetch_province_by_ip(amap_key: &str) -> Result<String> {
         anyhow::bail!("{}", describe_amap_error("高德 IP 定位", &info));
     }
     if resp.province.is_empty() {
-        anyhow::bail!(
-            "无法识别当前省份。请关闭 VPN / iCloud 专用代理后重试，或手动勾选省份。"
-        );
+        anyhow::bail!("无法识别当前省份。请关闭 VPN / iCloud 专用代理后重试，或手动勾选省份。");
     }
     Ok(resp.province)
 }
 
-async fn fetch_amap_districts(amap_key: &str, keywords: &str, subdistrict: u8) -> Result<Vec<AmapDistrict>> {
+pub async fn resolve_location(
+    regions: &Regions,
+    amap_key: &str,
+    longitude: f64,
+    latitude: f64,
+) -> Result<ResolvedLocation> {
     if amap_key.is_empty() {
         anyhow::bail!("高德 API Key 未配置");
     }
-    let client = Client::builder().timeout(std::time::Duration::from_secs(10)).build()?;
+    let cache_key = regeo_cache_key(longitude, latitude);
+    if let Some(cached) = regeo_cache_get(&cache_key) {
+        log_poi(
+            "cached",
+            &format!("api regeo loc={cache_key} city={}", cached.city_code),
+        );
+        return Ok(cached);
+    }
+    log_poi("network", &format!("api regeo loc={cache_key}"));
+    let amap_key = amap_key.to_string();
+    let label = format!("regeo loc={cache_key}");
+    let body = singleflight(&REGEO_FLIGHT, cache_key.clone(), &label, || {
+        let amap_key = amap_key.clone();
+        let label = label.clone();
+        async move {
+            let client = Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()?;
+            let url = format!(
+                "https://restapi.amap.com/v3/geocode/regeo?location={longitude},{latitude}&extensions=base&key={amap_key}"
+            );
+            amap_get_text(&client, &url, &label).await
+        }
+    })
+    .await?;
+    let resolved = location_from_regeo(regions, &body)?;
+    regeo_cache_put(cache_key, resolved.clone());
+    Ok(resolved)
+}
+
+fn location_from_regeo(regions: &Regions, body: &str) -> Result<ResolvedLocation> {
+    let resp: AmapRegeoResponse = serde_json::from_str(body)?;
+    if resp.status != "1" {
+        let info = resp.info.unwrap_or_else(|| "unknown".into());
+        anyhow::bail!("{}", describe_amap_error("高德逆地理编码", &info));
+    }
+    let component = resp
+        .regeocode
+        .and_then(|item| item.address_component)
+        .ok_or_else(|| anyhow::anyhow!("未解析到当前位置所属行政区"))?;
+    let (province_name, city_code, city_name) = regions
+        .find_city_by_adcode(&component.adcode)
+        .or_else(|| regions.find_city_by_names(&component.province, &component.city))
+        .ok_or_else(|| anyhow::anyhow!("当前位置不在支持的城市列表中"))?;
+    let district_level = !component.adcode.is_empty()
+        && component.adcode != city_code
+        && !component.adcode.ends_with("00");
+    Ok(ResolvedLocation {
+        province_name,
+        city_code,
+        city_name,
+        district_code: if district_level {
+            component.adcode
+        } else {
+            String::new()
+        },
+        district_name: if district_level {
+            component.district
+        } else {
+            String::new()
+        },
+        street_name: component.township,
+    })
+}
+
+async fn fetch_amap_districts(
+    amap_key: &str,
+    keywords: &str,
+    subdistrict: u8,
+) -> Result<Vec<AmapDistrict>> {
+    if amap_key.is_empty() {
+        anyhow::bail!("高德 API Key 未配置");
+    }
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
     let url = format!(
         "https://restapi.amap.com/v3/config/district?keywords={keywords}&subdistrict={subdistrict}&extensions=base&key={amap_key}"
     );
-    let body = client.get(&url).send().await?.text().await?;
+    let label = format!("district keywords={keywords} subdistrict={subdistrict}");
+    let body = amap_get_text(&client, &url, &label).await?;
     let resp: AmapDistrictResponse = serde_json::from_str(&body)?;
     if resp.status != "1" {
         let info = resp.info.unwrap_or_else(|| "unknown".into());
@@ -422,7 +1606,11 @@ fn collect_county_districts(items: &[AmapDistrict], city_code: &str) -> Vec<Dist
     result
 }
 
-fn collect_county_districts_into(items: &[AmapDistrict], city_code: &str, result: &mut Vec<DistrictRef>) {
+fn collect_county_districts_into(
+    items: &[AmapDistrict],
+    city_code: &str,
+    result: &mut Vec<DistrictRef>,
+) {
     for item in items {
         if is_county_level(&item.level, &item.name)
             && item.adcode != city_code
@@ -438,6 +1626,33 @@ fn collect_county_districts_into(items: &[AmapDistrict], city_code: &str, result
         }
         collect_county_districts_into(&item.districts, city_code, result);
     }
+}
+
+fn collect_streets(items: &[AmapDistrict]) -> Vec<DistrictRef> {
+    let mut result = Vec::new();
+    collect_streets_into(items, &mut result);
+    result
+}
+
+fn collect_streets_into(items: &[AmapDistrict], result: &mut Vec<DistrictRef>) {
+    for item in items {
+        if is_street_level(&item.level) && !item.name.is_empty() {
+            if let Some(center) = parse_center(&item.center) {
+                if !result.iter().any(|street| street.name == item.name) {
+                    result.push(DistrictRef {
+                        code: item.name.clone(),
+                        name: item.name.clone(),
+                        center,
+                    });
+                }
+            }
+        }
+        collect_streets_into(&item.districts, result);
+    }
+}
+
+fn is_street_level(level: &str) -> bool {
+    level == "street"
 }
 
 fn is_county_level(level: &str, name: &str) -> bool {
@@ -539,10 +1754,201 @@ pub fn is_secondary_poi_name(name: &str) -> bool {
     split_sub_poi_name(name).is_some()
 }
 
+const DENIED_TYPE_MARKERS: &[&str] = &[
+    "交通设施",
+    "停车场",
+    "道路附属",
+    "公司企业",
+    "科教文化",
+    "汽车服务",
+    "热点地名",
+    "商务住宅",
+    "住宿服务",
+    "餐饮服务",
+    "购物服务",
+];
+
+const DENIED_NAME_MARKERS: &[&str] = &[
+    "服务区",
+    "停车场",
+    "培训",
+    "驾校",
+    "物流",
+    "速运",
+    "快递",
+    "分拨",
+    "仓库",
+    "村民委员会",
+    "村委会",
+    "居民委员会",
+    "居委会",
+    "街道办事处",
+    "人民政府",
+    "镇政府",
+    "乡政府",
+    "派出所",
+    "党群服务",
+    "便民服务中心",
+    "社区服务中心",
+    "政务服务",
+    "政府机构",
+    "政府机关",
+    "住宅区",
+    "住宅小区",
+    "小区",
+    "公寓",
+    "别墅",
+    "住宅",
+    "家园",
+    "新村",
+    "楼盘",
+    "商品房",
+    "有限公司",
+    "公司",
+    "酒店",
+    "宾馆",
+    "饭店",
+    "广告",
+    "石油",
+    "燃气",
+    "加油站",
+    "餐饮",
+    "美食",
+    "大闸蟹",
+    "特产",
+];
+
+const ALLOWED_TYPE_MARKERS: &[&str] = &[
+    "公园广场",
+    "植物园",
+    "城市广场",
+    "风景名胜",
+    "旅游景点",
+    "世界遗产",
+    "海滩",
+    "观景点",
+    "湖泊",
+    "湿地",
+    "自然保护区",
+    "地质公园",
+    "山峰",
+    "风景区",
+    "公园",
+];
+
+const ALLOWED_NAME_MARKERS: &[&str] = &[
+    "森林公园",
+    "植物园",
+    "风景区",
+    "湿地",
+    "名胜",
+    "景区",
+    "古镇",
+    "公园",
+];
+
+const RESIDENTIAL_NAME_SUFFIXES: &[&str] = &["花园", "名苑", "华庭", "嘉园", "佳园"];
+const SCENIC_NAME_KEEP: &[&str] = &["公园", "风景", "景区", "名胜", "植物", "园林"];
+
+pub fn is_non_nature_poi(poi: &PoiRecord) -> bool {
+    is_non_nature_text(&poi.name, &poi.types)
+}
+
+fn is_residential_compound_name(name: &str) -> bool {
+    if SCENIC_NAME_KEEP.iter().any(|marker| name.contains(marker)) {
+        return false;
+    }
+    RESIDENTIAL_NAME_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+fn has_marker(text: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|marker| text.contains(marker))
+}
+
+fn is_non_nature_text(name: &str, types: &str) -> bool {
+    if has_marker(types, DENIED_TYPE_MARKERS) {
+        return true;
+    }
+    if has_marker(name, DENIED_NAME_MARKERS) || has_marker(types, DENIED_NAME_MARKERS) {
+        return true;
+    }
+    if is_residential_compound_name(name) {
+        return true;
+    }
+    if has_marker(types, ALLOWED_TYPE_MARKERS) || has_marker(name, ALLOWED_NAME_MARKERS) {
+        return false;
+    }
+    true
+}
+
 pub fn filter_primary_pois(pois: Vec<PoiRecord>) -> Vec<PoiRecord> {
     pois.into_iter()
-        .filter(|poi| !is_secondary_poi_name(&poi.name))
+        .filter(|poi| !is_secondary_poi_name(&poi.name) && !is_non_nature_poi(poi))
         .collect()
+}
+
+const SUBSIDIARY_NEAR_KM: f64 = 5.0;
+
+pub fn filter_explore_subsidiaries(pois: Vec<PoiRecord>) -> Vec<PoiRecord> {
+    filter_explore_subsidiaries_with(pois, &[])
+}
+
+pub fn filter_explore_subsidiaries_with(
+    pois: Vec<PoiRecord>,
+    extra_parents: &[PoiRecord],
+) -> Vec<PoiRecord> {
+    let keep: Vec<bool> = {
+        let universe: Vec<&PoiRecord> = pois.iter().chain(extra_parents.iter()).collect();
+        pois.iter()
+            .map(|poi| !is_explore_subsidiary(poi, &universe))
+            .collect()
+    };
+    pois.into_iter()
+        .zip(keep)
+        .filter_map(|(poi, keep)| keep.then_some(poi))
+        .collect()
+}
+
+fn is_explore_subsidiary(poi: &PoiRecord, universe: &[&PoiRecord]) -> bool {
+    if !poi.parent_id.is_empty()
+        && universe
+            .iter()
+            .any(|other| other.poi_id == poi.parent_id && other.poi_id != poi.poi_id)
+    {
+        return true;
+    }
+    universe
+        .iter()
+        .any(|other| name_prefix_near_parent(poi, other))
+}
+
+fn name_prefix_near_parent(child: &PoiRecord, parent: &PoiRecord) -> bool {
+    if child.poi_id == parent.poi_id {
+        return false;
+    }
+    if parent.name.chars().count() < 3 || child.name == parent.name {
+        return false;
+    }
+    if !child.name.starts_with(&parent.name) {
+        return false;
+    }
+    haversine_km(
+        child.longitude,
+        child.latitude,
+        parent.longitude,
+        parent.latitude,
+    ) <= SUBSIDIARY_NEAR_KM
+}
+
+fn haversine_km(lng1: f64, lat1: f64, lng2: f64, lat2: f64) -> f64 {
+    let to_rad = |value: f64| value * std::f64::consts::PI / 180.0;
+    let d_lat = to_rad(lat2 - lat1);
+    let d_lng = to_rad(lng2 - lng1);
+    let a = (d_lat / 2.0).sin().powi(2)
+        + to_rad(lat1).cos() * to_rad(lat2).cos() * (d_lng / 2.0).sin().powi(2);
+    6371.0 * 2.0 * a.sqrt().atan2((1.0 - a).sqrt())
 }
 
 fn photo_url_score(url: &str) -> u64 {
@@ -646,12 +2052,63 @@ fn amap_poi_in_city(poi: &AmapPoi, city_code: &str, city_name: &str) -> bool {
     false
 }
 
-fn map_amap_poi(
-    p: &AmapPoi,
+fn amap_poi_in_search_area(
+    poi: &AmapPoi,
+    search_adcode: &str,
+    district_name: &str,
+    city_code: &str,
+    city_name: &str,
+) -> bool {
+    if !amap_poi_in_city(poi, city_code, city_name) {
+        return false;
+    }
+    if search_adcode == city_code
+        || search_adcode == amap_search_adcode(city_code)
+        || district_name.is_empty()
+    {
+        return true;
+    }
+    if !poi.adcode.is_empty() {
+        if poi.adcode == search_adcode {
+            return true;
+        }
+        if !district_name.is_empty()
+            && (poi.address.contains(district_name) || poi.name.contains(district_name))
+        {
+            return true;
+        }
+        return false;
+    }
+    district_name.is_empty()
+        || poi.address.contains(district_name)
+        || poi.name.contains(district_name)
+}
+
+pub async fn search_keyword_pois(
+    amap_key: &str,
     city_code: &str,
     city_name: &str,
     province_name: &str,
-) -> PoiRecord {
+    keyword: &str,
+) -> Result<Vec<PoiRecord>> {
+    if amap_key.trim().is_empty() || keyword.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let search_adcode = amap_search_adcode(city_code);
+    let (query, types) = search_query_for_keyword("", keyword.trim());
+    let page = fetch_amap_page(&client, amap_key, search_adcode, &query, types, 1).await?;
+    let mapped: Vec<PoiRecord> = page
+        .pois
+        .iter()
+        .map(|item| normalize_poi_cover(map_amap_poi(item, city_code, city_name, province_name)))
+        .collect();
+    Ok(filter_primary_pois(mapped))
+}
+
+fn map_amap_poi(p: &AmapPoi, city_code: &str, city_name: &str, province_name: &str) -> PoiRecord {
     PoiRecord {
         poi_id: p.id.clone(),
         name: p.name.clone(),
@@ -673,46 +2130,331 @@ fn map_amap_poi(
         address: p.address.clone(),
         types: p.type_.clone(),
         cover_url: pick_best_cover_url(p.photos.as_deref()),
+        parent_id: p.parent.clone(),
+        scenic_level: scenic_level_label(&p.keytag, &p.biz_ext.level),
+        rating: p.biz_ext.rating.clone(),
+        open_time: poi_open_time(&p.biz_ext),
+        tel: p.tel.clone(),
+        website: p.website.clone(),
+        district_code: district_code_from_adcode(&p.adcode, city_code),
+        district_name: p.adname.clone(),
         favorited: false,
         visited: false,
         spot_id: None,
     }
 }
 
-pub fn persist_city_poi(
-    db: &crate::db::Database,
-    city_code: &str,
-    rebuild: bool,
-    collected: &[PoiRecord],
-    storage_root: &Path,
-) -> Result<usize> {
-    if rebuild {
-        db.delete_poi_by_city(city_code)?;
+fn scenic_level_label(keytag: &str, amap_level: &str) -> String {
+    for grade in ["5A", "4A", "3A", "2A"] {
+        if keytag.contains(grade) {
+            return format!("{grade}景区");
+        }
     }
-
-    let fetched_at = chrono::Local::now().to_rfc3339();
-    for poi in collected {
-        db.upsert_poi(poi, &fetched_at)?;
+    match amap_level.chars().filter(|c| *c == 'A').count() {
+        5 => "5A景区".into(),
+        4 => "4A景区".into(),
+        3 => "3A景区".into(),
+        2 => "2A景区".into(),
+        _ => String::new(),
     }
-
-    write_poi_backup(storage_root, city_code, collected)?;
-    if let Some(center) = median_poi_center(collected) {
-        let _ = write_city_center_cache(storage_root, city_code, center);
-    }
-
-    Ok(collected.len())
 }
 
-fn write_poi_backup(storage_root: &Path, city_code: &str, collected: &[PoiRecord]) -> Result<()> {
-    let backup_dir = poi_cache_dir(storage_root);
-    std::fs::create_dir_all(&backup_dir)?;
-    let backup_path = backup_dir.join(format!("{city_code}.json"));
-    std::fs::write(backup_path, serde_json::to_string_pretty(collected)?)?;
+fn poi_open_time(biz: &AmapBizExt) -> String {
+    if !biz.opentime2.is_empty() {
+        biz.opentime2.clone()
+    } else {
+        biz.open_time.clone()
+    }
+}
+
+fn district_code_from_adcode(adcode: &str, city_code: &str) -> String {
+    if adcode.is_empty() || adcode == city_code || adcode == amap_search_adcode(city_code) {
+        return String::new();
+    }
+    if adcode_in_city(adcode, city_code) {
+        adcode.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn district_pois_cache_path(storage_root: &Path, district_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{district_code}.pois.json"))
+}
+
+fn legacy_city_poi_backup_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{city_code}.json"))
+}
+
+pub fn read_district_pois_cache(
+    storage_root: &Path,
+    district_code: &str,
+) -> Option<Vec<PoiRecord>> {
+    let text =
+        std::fs::read_to_string(district_pois_cache_path(storage_root, district_code)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_district_pois_cache(
+    storage_root: &Path,
+    district_code: &str,
+    collected: &[PoiRecord],
+) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        district_pois_cache_path(storage_root, district_code),
+        serde_json::to_string_pretty(collected)?,
+    )?;
     Ok(())
+}
+
+fn delete_district_pois_cache(storage_root: &Path, district_code: &str) -> Result<()> {
+    let path = district_pois_cache_path(storage_root, district_code);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn delete_legacy_city_poi_backup(storage_root: &Path, city_code: &str) -> Result<()> {
+    let path = legacy_city_poi_backup_path(storage_root, city_code);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn poi_search_units(city_code: &str, districts: &[DistrictRef]) -> Vec<DistrictRef> {
+    if districts.is_empty() {
+        return vec![DistrictRef {
+            code: city_code.to_string(),
+            name: String::new(),
+            center: [0.0, 0.0],
+        }];
+    }
+    districts.to_vec()
+}
+
+fn search_adcode_for_unit(city_code: &str, unit: &DistrictRef) -> String {
+    if unit.code == city_code {
+        amap_search_adcode(city_code).to_string()
+    } else {
+        unit.code.clone()
+    }
+}
+
+const POI_CACHE_FORMAT: u32 = 6;
+
+fn city_poi_format_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{city_code}.format.json"))
+}
+
+fn city_poi_format(storage_root: &Path, city_code: &str) -> u32 {
+    std::fs::read_to_string(city_poi_format_path(storage_root, city_code))
+        .ok()
+        .and_then(|text| serde_json::from_str::<u32>(&text).ok())
+        .unwrap_or(1)
+}
+
+fn write_city_poi_format(storage_root: &Path, city_code: &str, format: u32) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        city_poi_format_path(storage_root, city_code),
+        serde_json::to_string(&format)?,
+    )?;
+    Ok(())
+}
+
+fn delete_city_poi_format(storage_root: &Path, city_code: &str) -> Result<()> {
+    let path = city_poi_format_path(storage_root, city_code);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn city_poi_progress_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{city_code}.progress.json"))
+}
+
+fn read_city_poi_progress(storage_root: &Path, city_code: &str) -> Option<CityPoiProgress> {
+    let text = std::fs::read_to_string(city_poi_progress_path(storage_root, city_code)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_city_poi_progress(
+    storage_root: &Path,
+    city_code: &str,
+    progress: &CityPoiProgress,
+) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        city_poi_progress_path(storage_root, city_code),
+        serde_json::to_string_pretty(progress)?,
+    )?;
+    Ok(())
+}
+
+fn delete_city_poi_progress(storage_root: &Path, city_code: &str) -> Result<()> {
+    let path = city_poi_progress_path(storage_root, city_code);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn all_street_keywords_done(
+    progress: &CityPoiProgress,
+    district: &DistrictRef,
+    streets: &[DistrictRef],
+) -> bool {
+    street_search_units(district, streets)
+        .iter()
+        .all(|street| pending_keywords(progress, &district.code, &street.name).is_empty())
+}
+
+fn pending_keywords(
+    progress: &CityPoiProgress,
+    district_code: &str,
+    street_name: &str,
+) -> Vec<&'static str> {
+    POI_KEYWORDS
+        .iter()
+        .copied()
+        .filter(|keyword| !progress.is_done(district_code, street_name, keyword))
+        .collect()
+}
+
+fn keyword_log_kind(resume: bool, city_pass: u32, attempt: u32) -> &'static str {
+    if resume || city_pass > 1 || attempt > 0 {
+        "retry"
+    } else {
+        "network"
+    }
+}
+
+fn is_unrecoverable_amap_error(message: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "DAILY_QUERY_OVER_LIMIT",
+        "USER_DAILY_QUERY_OVER_LIMIT",
+        "INVALID_USER_KEY",
+        "INSUFFICIENT_PRIVILEGES",
+        "USER_KEY_RECYCLED",
+        "USER_OVERDUE",
+        "今日调用量已超额",
+        "Key 无效",
+        "权限不足",
+        "API Key 未配置",
+    ];
+    NEEDLES.iter().any(|needle| message.contains(needle))
+}
+
+pub fn city_poi_caches_complete(storage_root: &Path, city_code: &str) -> bool {
+    city_poi_format(storage_root, city_code) >= POI_CACHE_FORMAT
+}
+
+pub fn district_poi_fetch_complete(
+    storage_root: &Path,
+    city_code: &str,
+    district_code: &str,
+) -> bool {
+    if city_poi_caches_complete(storage_root, city_code) {
+        return true;
+    }
+    let Some(progress) = read_city_poi_progress(storage_root, city_code) else {
+        return false;
+    };
+    let streets = read_district_streets_cache(storage_root, district_code).unwrap_or_default();
+    let district = DistrictRef {
+        code: district_code.to_string(),
+        name: String::new(),
+        center: [0.0, 0.0],
+    };
+    !progress.done.is_empty() && all_street_keywords_done(&progress, &district, &streets)
 }
 
 fn poi_cache_dir(storage_root: &Path) -> std::path::PathBuf {
     crate::config::cache_root(storage_root).join("poi")
+}
+
+pub fn bundled_poi_cache_dir(app: &AppHandle) -> std::path::PathBuf {
+    let resource = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("resources").join("poi-cache"));
+    if let Some(path) = resource.filter(|path| path.exists()) {
+        return path;
+    }
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/poi-cache")
+}
+
+pub fn seed_bundled_poi_cache(
+    app: &AppHandle,
+    storage_root: &Path,
+    db: &crate::db::Database,
+) -> Result<usize> {
+    let bundled = bundled_poi_cache_dir(app);
+    let dest = poi_cache_dir(storage_root);
+    std::fs::create_dir_all(&dest)?;
+    let mut copied = 0usize;
+    if bundled.exists() {
+        for entry in std::fs::read_dir(&bundled)? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let target = dest.join(name);
+            if target.exists() {
+                continue;
+            }
+            std::fs::copy(&path, &target)?;
+            copied += 1;
+        }
+    }
+    let imported = import_poi_json_caches(storage_root, db)?;
+    if copied > 0 || imported > 0 {
+        log_poi(
+            "cached",
+            &format!("seed poi-cache files={copied} imported={imported}"),
+        );
+    }
+    Ok(imported)
+}
+
+fn import_poi_json_caches(storage_root: &Path, db: &crate::db::Database) -> Result<usize> {
+    let dir = poi_cache_dir(storage_root);
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let fetched_at = chrono::Local::now().to_rfc3339();
+    let mut imported = 0usize;
+    for entry in std::fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".pois.json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(pois) = serde_json::from_str::<Vec<PoiRecord>>(&text) else {
+            continue;
+        };
+        for poi in pois {
+            if db.get_poi_by_id(&poi.poi_id)?.is_some() {
+                continue;
+            }
+            db.upsert_poi(&poi, &fetched_at)?;
+            imported += 1;
+        }
+    }
+    Ok(imported)
 }
 
 fn city_center_cache_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
@@ -721,6 +2463,10 @@ fn city_center_cache_path(storage_root: &Path, city_code: &str) -> std::path::Pa
 
 fn city_districts_cache_path(storage_root: &Path, city_code: &str) -> std::path::PathBuf {
     poi_cache_dir(storage_root).join(format!("{city_code}.districts.json"))
+}
+
+fn district_streets_cache_path(storage_root: &Path, district_code: &str) -> std::path::PathBuf {
+    poi_cache_dir(storage_root).join(format!("{district_code}.streets.json"))
 }
 
 pub fn median_poi_center(pois: &[PoiRecord]) -> Option<[f64; 2]> {
@@ -744,7 +2490,11 @@ pub fn read_city_center_cache(storage_root: &Path, city_code: &str) -> Option<[f
     serde_json::from_str(&text).ok()
 }
 
-pub fn write_city_center_cache(storage_root: &Path, city_code: &str, center: [f64; 2]) -> Result<()> {
+pub fn write_city_center_cache(
+    storage_root: &Path,
+    city_code: &str,
+    center: [f64; 2],
+) -> Result<()> {
     std::fs::create_dir_all(poi_cache_dir(storage_root))?;
     std::fs::write(
         city_center_cache_path(storage_root, city_code),
@@ -771,16 +2521,34 @@ pub fn write_city_districts_cache(
     Ok(())
 }
 
-pub async fn fetch_city_poi(
-    db: &crate::db::Database,
-    regions: &Regions,
-    amap_key: &str,
-    city_code: &str,
-    rebuild: bool,
+pub fn read_district_streets_cache(
     storage_root: &Path,
-) -> Result<usize> {
-    let collected = fetch_city_poi_network(regions, amap_key, city_code).await?;
-    persist_city_poi(db, city_code, rebuild, &collected, storage_root)
+    district_code: &str,
+) -> Option<Vec<DistrictRef>> {
+    let text =
+        std::fs::read_to_string(district_streets_cache_path(storage_root, district_code)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn write_district_streets_cache(
+    storage_root: &Path,
+    district_code: &str,
+    streets: &[DistrictRef],
+) -> Result<()> {
+    std::fs::create_dir_all(poi_cache_dir(storage_root))?;
+    std::fs::write(
+        district_streets_cache_path(storage_root, district_code),
+        serde_json::to_string(streets)?,
+    )?;
+    Ok(())
+}
+
+fn city_has_prefetch_data(app: &AppHandle, city_code: &str) -> bool {
+    let state = app.state::<crate::state::AppState>();
+    state
+        .storage_root()
+        .map(|root| city_poi_caches_complete(&root, city_code))
+        .unwrap_or(false)
 }
 
 pub fn needs_poi_prefetch(app: &AppHandle) -> Result<bool> {
@@ -796,23 +2564,32 @@ pub fn needs_poi_prefetch(app: &AppHandle) -> Result<bool> {
         return Ok(false);
     }
 
-    state.with_db(|db| {
-        let candidates = db.get_pois_by_city_codes(&city_codes)?;
-        Ok(candidates.is_empty())
-    })
+    if daily_prefetch_has_enough(app) {
+        return Ok(false);
+    }
+
+    Ok(city_codes
+        .iter()
+        .any(|code| !city_has_prefetch_data(app, code)))
 }
 
 pub fn maybe_start_prefetch(app: AppHandle) -> Result<bool> {
     match needs_poi_prefetch(&app) {
         Ok(false) => {
-            eprintln!("[poi] prefetch skipped: cache already has POI data or onboarding incomplete");
+            log_poi(
+                "cached",
+                "prefetch skip (daily pool already has more than 10 spots, cities complete, or onboarding incomplete)",
+            );
             Ok(false)
         }
         Ok(true) => {
             let state = app.state::<crate::state::AppState>();
             let recommendation = state.with_config(|c| c.recommendation.clone())?;
             let city_codes = resolve_city_codes(&state.regions, &recommendation);
-            eprintln!("[poi] prefetch needed for {} cities", city_codes.len());
+            log_poi(
+                "network",
+                &format!("prefetch needed cities={}", city_codes.len()),
+            );
             spawn_prefetch(app, city_codes);
             Ok(true)
         }
@@ -840,26 +2617,90 @@ fn clear_prefetch_error() {
 }
 
 pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
+    if daily_prefetch_has_enough(&app) {
+        log_poi(
+            "skip",
+            "daily pool has more than 10 spots, stop prefetch",
+        );
+        return;
+    }
     if PREFETCH_RUNNING.swap(true, Ordering::SeqCst) {
-        eprintln!("[poi] prefetch already running, skip duplicate spawn");
+        log_poi("skip", "prefetch already-running");
         return;
     }
 
     clear_prefetch_error();
-    eprintln!("[poi] prefetch spawn cities={}", city_codes.len());
+    log_poi("start", &format!("prefetch cities={}", city_codes.len()));
     tauri::async_runtime::spawn(async move {
         let started = Instant::now();
-        for (index, code) in city_codes.iter().enumerate() {
-            if let Some(err) = last_prefetch_error() {
-                if is_fatal_amap_error(&err) {
-                    eprintln!("[poi] prefetch aborted after fatal error: {err}");
+        'cities: for (index, code) in city_codes.iter().enumerate() {
+            let mut city_attempts = 0u32;
+            loop {
+                if let Some(err) = last_prefetch_error() {
+                    if is_fatal_amap_error(&err) {
+                        eprintln!("[poi] prefetch aborted after fatal error: {err}");
+                        break 'cities;
+                    }
+                }
+                if daily_prefetch_has_enough(&app) {
+                    log_poi(
+                        "skip",
+                        "daily pool has more than 10 spots, stop prefetch",
+                    );
+                    break 'cities;
+                }
+                if city_has_prefetch_data(&app, code) {
+                    log_poi(
+                        "cached",
+                        &format!(
+                            "prefetch city {}/{} code={code} (already complete)",
+                            index + 1,
+                            city_codes.len()
+                        ),
+                    );
                     break;
                 }
-            }
-            eprintln!("[poi] prefetch city {}/{} code={code}", index + 1, city_codes.len());
-            spawn_city_poi_fetch(app.clone(), code.clone(), false);
-            while CITY_FETCH_RUNNING.lock().unwrap().contains(code) {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                city_attempts += 1;
+                log_poi(
+                    if city_attempts == 1 {
+                        "network"
+                    } else {
+                        "retry"
+                    },
+                    &format!(
+                        "prefetch city {}/{} code={code} attempt={city_attempts}",
+                        index + 1,
+                        city_codes.len()
+                    ),
+                );
+                spawn_city_poi_fetch_with(app.clone(), code.clone(), false, false, true, None);
+                while CITY_FETCH_RUNNING.lock().unwrap().contains(code) {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                if daily_prefetch_has_enough(&app) {
+                    log_poi(
+                        "skip",
+                        "daily pool has more than 10 spots, stop prefetch",
+                    );
+                    break 'cities;
+                }
+                if city_has_prefetch_data(&app, code) {
+                    log_poi(
+                        "cached",
+                        &format!(
+                            "prefetch city {}/{} code={code} fetch=complete",
+                            index + 1,
+                            city_codes.len()
+                        ),
+                    );
+                    break;
+                }
+                log_poi(
+                    "retry",
+                    &format!("prefetch city {code} still incomplete, waiting to retry"),
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(CITY_SWEEP_RETRY_DELAY_MS))
+                    .await;
             }
         }
         eprintln!(
@@ -890,10 +2731,14 @@ fn amap_error_reason(info: &str) -> String {
             "今日调用量已超额"
         }
         "10004" | "ACCESS_TOO_FREQUENT" => "调用过于频繁，请稍后再试",
-        "10019" | "10020" | "10021" | "10026" | "10029" | "10044"
-        | "CUQPS_HAS_EXCEEDED_THE_LIMIT" | "CQPS_HAS_EXCEEDED_THE_LIMIT" => {
-            "调用频率超限，请稍后再试"
-        }
+        "10019"
+        | "10020"
+        | "10021"
+        | "10026"
+        | "10029"
+        | "10044"
+        | "CUQPS_HAS_EXCEEDED_THE_LIMIT"
+        | "CQPS_HAS_EXCEEDED_THE_LIMIT" => "调用频率超限，请稍后再试",
         "10001" | "INVALID_USER_KEY" => "Key 无效，请确认填写的是 Web 服务 Key",
         "10013" | "INSUFFICIENT_PRIVILEGES" => "Key 权限不足，请在控制台开通「Web 服务」",
         "USER_KEY_RECYCLED" => "Key 已被回收",
@@ -938,19 +2783,27 @@ struct AmapDistrictResponse {
 struct AmapRegeoResponse {
     status: String,
     info: Option<String>,
-    regeocode: Option<AmapRegeocode>,
+    regeocode: Option<AmapRegeo>,
 }
 
 #[derive(Debug, Deserialize)]
-struct AmapRegeocode {
+struct AmapRegeo {
     #[serde(rename = "addressComponent")]
-    address_component: AmapAddressComponent,
+    address_component: Option<AmapAddressComponent>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AmapAddressComponent {
     #[serde(default, deserialize_with = "deserialize_flexible_string")]
     province: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    city: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    district: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    township: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    adcode: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -993,9 +2846,37 @@ struct AmapPoi {
     adcode: String,
     #[serde(default, deserialize_with = "deserialize_flexible_string")]
     cityname: String,
-    #[serde(default, rename = "type", deserialize_with = "deserialize_flexible_string")]
+    #[serde(
+        default,
+        rename = "type",
+        deserialize_with = "deserialize_flexible_string"
+    )]
     type_: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    parent: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    keytag: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    tel: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    website: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    adname: String,
+    #[serde(default, deserialize_with = "deserialize_biz_ext")]
+    biz_ext: AmapBizExt,
     photos: Option<Vec<AmapPhoto>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AmapBizExt {
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    rating: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    opentime2: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    open_time: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_string")]
+    level: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1020,14 +2901,25 @@ where
     }
 }
 
+fn deserialize_biz_ext<'de, D>(deserializer: D) -> Result<AmapBizExt, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Object(_) => {
+            serde_json::from_value(value).map_err(serde::de::Error::custom)
+        }
+        _ => Ok(AmapBizExt::default()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn photo(url: &str) -> AmapPhoto {
-        AmapPhoto {
-            url: url.into(),
-        }
+        AmapPhoto { url: url.into() }
     }
 
     #[test]
@@ -1035,7 +2927,9 @@ mod tests {
         let photos = vec![
             photo("http://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123"),
             photo("http://store.is.autonavi.com/showpic/5471372d7d5ac6c6e09a441e8f6dcf01"),
-            photo("https://store.is.autonavi.com/showpic/21390eea6ca392e70000002739378659?type=pic"),
+            photo(
+                "https://store.is.autonavi.com/showpic/21390eea6ca392e70000002739378659?type=pic",
+            ),
         ];
         assert_eq!(
             pick_best_cover_url(Some(&photos)),
@@ -1058,7 +2952,10 @@ mod tests {
 
     #[test]
     fn pick_best_cover_url_returns_one_when_scores_tie() {
-        let photos = vec![photo("http://example.com/a.jpg"), photo("http://example.com/b.jpg")];
+        let photos = vec![
+            photo("http://example.com/a.jpg"),
+            photo("http://example.com/b.jpg"),
+        ];
         let picked = pick_best_cover_url(Some(&photos));
         assert!(picked == "https://example.com/a.jpg" || picked == "https://example.com/b.jpg");
     }
@@ -1072,7 +2969,9 @@ mod tests {
     #[test]
     fn normalize_cover_url_upgrades_showpic_thumbnail() {
         assert_eq!(
-            normalize_cover_url("http://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123"),
+            normalize_cover_url(
+                "http://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123"
+            ),
             "https://store.is.autonavi.com/showpic/833683653da28ba0fc3b622708a29123?type=pic"
         );
     }
@@ -1137,7 +3036,10 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(regeo.regeocode.unwrap().address_component.province, "江苏省");
+        assert_eq!(
+            regeo.regeocode.unwrap().address_component.unwrap().province,
+            "江苏省"
+        );
 
         let ip: AmapIpResponse = serde_json::from_str(
             r#"{ "status": "1", "info": "OK", "province": "北京市", "city": "北京市" }"#,
@@ -1157,6 +3059,36 @@ mod tests {
         assert!(!is_county_level("city", "石家庄市"));
         assert!(!is_county_level("street", "朝阳门街道"));
         assert!(!is_county_level("district", "市辖区"));
+    }
+
+    #[test]
+    fn collect_streets_keeps_api_street_names() {
+        let json = r#"{
+          "status": "1",
+          "districts": [{
+            "name": "福田区",
+            "adcode": "440304",
+            "center": "114.055,22.541",
+            "level": "district",
+            "districts": [
+              { "name": "园岭街道", "adcode": "440304", "center": "114.085,22.557", "level": "street" },
+              { "name": "沙头街道", "adcode": "440304", "center": "114.048,22.525", "level": "street" },
+              { "name": "梅林街道", "adcode": "440304", "center": "114.049,22.571", "level": "street" }
+            ]
+          }]
+        }"#;
+        let resp: AmapDistrictResponse = serde_json::from_str(json).unwrap();
+        let streets = collect_streets(&resp.districts.unwrap());
+        let names: Vec<&str> = streets.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, vec!["园岭街道", "沙头街道", "梅林街道"]);
+    }
+
+    #[test]
+    fn is_amap_qps_limit_detects_concurrent_cap() {
+        assert!(is_amap_qps_limit("CUQPS_HAS_EXCEEDED_THE_LIMIT"));
+        assert!(is_amap_qps_limit("CQPS_HAS_EXCEEDED_THE_LIMIT"));
+        assert!(!is_amap_qps_limit("INVALID_USER_KEY"));
+        assert!(!is_amap_qps_limit("USER_DAILY_QUERY_OVER_LIMIT"));
     }
 
     #[test]
@@ -1187,6 +3119,12 @@ mod tests {
             adcode: String::new(),
             cityname: "北京市".into(),
             type_: String::new(),
+            parent: String::new(),
+            keytag: String::new(),
+            tel: String::new(),
+            website: String::new(),
+            adname: String::new(),
+            biz_ext: AmapBizExt::default(),
             photos: None,
         };
         let guixi = AmapPoi {
@@ -1197,10 +3135,348 @@ mod tests {
             adcode: "360681".into(),
             cityname: "鹰潭市".into(),
             type_: String::new(),
+            parent: String::new(),
+            keytag: String::new(),
+            tel: String::new(),
+            website: String::new(),
+            adname: String::new(),
+            biz_ext: AmapBizExt::default(),
             photos: None,
         };
         assert!(amap_poi_in_city(&beijing, "110100", "北京市"));
         assert!(!amap_poi_in_city(&guixi, "110100", "北京市"));
+    }
+
+    fn sample_amap_poi(adcode: &str, name: &str, address: &str) -> AmapPoi {
+        AmapPoi {
+            id: name.into(),
+            name: name.into(),
+            location: "120.9,31.3".into(),
+            address: address.into(),
+            adcode: adcode.into(),
+            cityname: "苏州市".into(),
+            type_: "风景名胜".into(),
+            parent: String::new(),
+            keytag: String::new(),
+            tel: String::new(),
+            website: String::new(),
+            adname: String::new(),
+            biz_ext: AmapBizExt::default(),
+            photos: None,
+        }
+    }
+
+    #[test]
+    fn amap_poi_in_search_area_keeps_matching_district() {
+        let zhouzhuang = sample_amap_poi("320583", "周庄古镇", "昆山市周庄镇");
+        assert!(amap_poi_in_search_area(
+            &zhouzhuang,
+            "320583",
+            "昆山市",
+            "320500",
+            "苏州市"
+        ));
+        let wuzhong = sample_amap_poi("320506", "上方山", "吴中区");
+        assert!(!amap_poi_in_search_area(
+            &wuzhong,
+            "320583",
+            "昆山市",
+            "320500",
+            "苏州市"
+        ));
+    }
+
+    #[test]
+    fn amap_poi_in_search_area_city_fallback_keeps_citywide() {
+        let poi = sample_amap_poi("320506", "上方山", "吴中区");
+        assert!(amap_poi_in_search_area(
+            &poi,
+            "320500",
+            "",
+            "320500",
+            "苏州市"
+        ));
+    }
+
+    #[test]
+    fn poi_search_units_uses_districts_when_present() {
+        let districts = vec![DistrictRef {
+            code: "320583".into(),
+            name: "昆山市".into(),
+            center: [120.98, 31.38],
+        }];
+        let units = poi_search_units("320500", &districts);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].code, "320583");
+        assert_eq!(search_adcode_for_unit("320500", &units[0]), "320583");
+    }
+
+    #[test]
+    fn poi_search_units_falls_back_to_city() {
+        let units = poi_search_units("110100", &[]);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].code, "110100");
+        assert_eq!(search_adcode_for_unit("110100", &units[0]), "110000");
+    }
+
+    #[test]
+    fn district_focus_skips_other_districts_in_same_city() {
+        let wanted = WantedPoiScope {
+            city_code: "320500".into(),
+            district_code: Some("320583".into()),
+        };
+        assert!(district_is_unwanted(
+            Some(&wanted),
+            "320500",
+            "320506"
+        ));
+        assert!(!district_is_unwanted(
+            Some(&wanted),
+            "320500",
+            "320583"
+        ));
+        let city_wide = WantedPoiScope {
+            city_code: "320500".into(),
+            district_code: None,
+        };
+        assert!(!district_is_unwanted(
+            Some(&city_wide),
+            "320500",
+            "320506"
+        ));
+    }
+
+    #[test]
+    fn city_poi_caches_complete_requires_current_format() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-poi-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!city_poi_caches_complete(&root, "320500"));
+        write_city_poi_format(&root, "320500", 2).unwrap();
+        assert!(!city_poi_caches_complete(&root, "320500"));
+        write_city_poi_format(&root, "320500", POI_CACHE_FORMAT).unwrap();
+        assert!(city_poi_caches_complete(&root, "320500"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn district_pois_file_alone_does_not_count_as_fetched() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-poi-district-dump-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        write_district_pois_cache(
+            &root,
+            "320583",
+            &[named_poi("B0FFFYOXEB", "花桥中央公园", 121.1, 31.3, "")],
+        )
+        .unwrap();
+        let streets = vec![DistrictRef {
+            code: "花桥镇".into(),
+            name: "花桥镇".into(),
+            center: [121.11, 31.28],
+        }];
+        write_district_streets_cache(&root, "320583", &streets).unwrap();
+        assert!(
+            !district_poi_fetch_complete(&root, "320500", "320583"),
+            "partial/leftover pois.json must not skip remaining streets"
+        );
+
+        let mut progress = CityPoiProgress::default();
+        for keyword in POI_KEYWORDS {
+            progress.mark_done("320583", "花桥镇", keyword);
+        }
+        write_city_poi_progress(&root, "320500", &progress).unwrap();
+        assert!(district_poi_fetch_complete(&root, "320500", "320583"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incomplete_city_is_not_treated_as_cached() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-poi-incomplete-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!city_poi_caches_complete(&root, "320500"));
+        write_city_poi_format(&root, "320500", POI_CACHE_FORMAT - 1).unwrap();
+        assert!(
+            !city_poi_caches_complete(&root, "320500"),
+            "old format must not skip prefetch even if the city already has POIs in the DB"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn street_search_keyword_prefixes_street_name() {
+        assert_eq!(
+            street_search_keyword("周庄镇", "风景名胜"),
+            "周庄镇 风景名胜"
+        );
+        assert_eq!(street_search_keyword("", "风景名胜"), "风景名胜");
+        assert_eq!(street_search_keyword("  ", "森林公园"), "森林公园");
+        assert_eq!(
+            amap_types_for_keyword("公园"),
+            Some("110100|110101|110103|110105")
+        );
+        assert_eq!(amap_types_for_keyword("风景名胜"), Some("110000"));
+        assert_eq!(amap_types_for_keyword("山峰"), Some("190401"));
+        assert_eq!(amap_types_for_keyword("湖泊"), Some("190405"));
+        assert_eq!(
+            search_query_for_keyword("花桥镇", "公园"),
+            ("公园".into(), Some("110100|110101|110103|110105"))
+        );
+        assert_eq!(
+            search_query_for_keyword("花桥镇", "风景名胜"),
+            ("风景名胜".into(), Some("110000"))
+        );
+        assert_eq!(
+            search_query_for_keyword("", "公园"),
+            ("公园".into(), Some("110100|110101|110103|110105"))
+        );
+        assert_eq!(valid_search_center([0.0, 0.0]), None);
+        assert_eq!(valid_search_center([121.07, 31.32]), Some([121.07, 31.32]));
+    }
+
+    #[test]
+    fn street_search_units_falls_back_to_district_when_empty() {
+        let district = DistrictRef {
+            code: "320583".into(),
+            name: "昆山市".into(),
+            center: [120.98, 31.38],
+        };
+        let units = street_search_units(&district, &[]);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].code, "320583");
+        assert_eq!(units[0].name, "昆山市");
+    }
+
+    #[test]
+    fn street_search_units_keeps_streets_when_present() {
+        let district = DistrictRef {
+            code: "320583".into(),
+            name: "昆山市".into(),
+            center: [120.98, 31.38],
+        };
+        let streets = vec![DistrictRef {
+            code: "周庄镇".into(),
+            name: "周庄镇".into(),
+            center: [120.85, 31.12],
+        }];
+        let units = street_search_units(&district, &streets);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].name, "周庄镇");
+    }
+
+    #[test]
+    fn progress_skips_finished_keyword_only() {
+        let mut progress = CityPoiProgress::default();
+        assert!(!progress.is_done("320583", "周庄镇", "风景名胜"));
+        progress.mark_done("320583", "周庄镇", "风景名胜");
+        assert!(progress.is_done("320583", "周庄镇", "风景名胜"));
+        assert!(!progress.is_done("320583", "周庄镇", "森林公园"));
+        assert!(!progress.is_done("320583", "锦溪镇", "风景名胜"));
+        let pending: Vec<&str> = POI_KEYWORDS
+            .iter()
+            .copied()
+            .filter(|keyword| !progress.is_done("320583", "周庄镇", keyword))
+            .collect();
+        assert_eq!(pending[0], "公园");
+        assert_eq!(pending.len(), POI_KEYWORDS.len() - 1);
+    }
+
+    #[test]
+    fn unfinished_keyword_is_retried_next_pass() {
+        let mut progress = CityPoiProgress::default();
+        progress.mark_done("320506", "光福镇", "森林公园");
+        let pending = pending_keywords(&progress, "320506", "光福镇");
+        assert!(pending.contains(&"自然风景"));
+        assert!(!pending.contains(&"森林公园"));
+        assert!(!progress.is_done("320506", "光福镇", "自然风景"));
+        assert_eq!(pending.len(), POI_KEYWORDS.len() - 1);
+    }
+
+    #[test]
+    fn keyword_log_kind_marks_resume_and_retries() {
+        assert_eq!(keyword_log_kind(false, 1, 0), "network");
+        assert_eq!(keyword_log_kind(true, 1, 0), "retry");
+        assert_eq!(keyword_log_kind(false, 1, 1), "retry");
+        assert_eq!(keyword_log_kind(false, 2, 0), "retry");
+    }
+
+    #[test]
+    fn progress_roundtrip_keeps_done_keywords() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-poi-progress-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut progress = CityPoiProgress::default();
+        progress.mark_done("320583", "周庄镇", "风景名胜");
+        write_city_poi_progress(&root, "320500", &progress).unwrap();
+        let loaded = read_city_poi_progress(&root, "320500").unwrap();
+        assert!(loaded.is_done("320583", "周庄镇", "风景名胜"));
+        assert!(!loaded.is_done("320583", "周庄镇", "森林公园"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn all_street_keywords_done_requires_every_keyword() {
+        let district = DistrictRef {
+            code: "320583".into(),
+            name: "昆山市".into(),
+            center: [120.98, 31.38],
+        };
+        let streets = vec![DistrictRef {
+            code: "周庄镇".into(),
+            name: "周庄镇".into(),
+            center: [120.85, 31.12],
+        }];
+        let mut progress = CityPoiProgress::default();
+        assert!(!all_street_keywords_done(&progress, &district, &streets));
+        for keyword in POI_KEYWORDS {
+            progress.mark_done("320583", "周庄镇", keyword);
+        }
+        assert!(all_street_keywords_done(&progress, &district, &streets));
+    }
+
+    #[test]
+    fn debug_abort_only_when_cached_and_keyword_done_every_20() {
+        assert!(!should_debug_abort(true, 20, true, false));
+        assert!(!should_debug_abort(true, 19, true, true));
+        assert!(!should_debug_abort(true, 20, false, true));
+        assert!(!should_debug_abort(false, 20, true, true));
+        assert!(should_debug_abort(true, 20, true, true));
+        assert!(should_debug_abort(true, 40, true, true));
+        let poi = named_poi("B001", "周庄古镇", 120.85, 31.12, "");
+        let msg = debug_abort_message(&poi, "320583", "周庄镇", "风景名胜");
+        assert!(msg.contains("poi_id=B001"));
+        assert!(msg.contains("street=周庄镇"));
+        assert!(msg.contains("keyword=风景名胜"));
+        assert!(msg.contains("already done"));
+    }
+
+    #[test]
+    fn scenic_level_label_prefers_keytag_and_amap_level() {
+        assert_eq!(scenic_level_label("5A景区", ""), "5A景区");
+        assert_eq!(scenic_level_label("景区", "AAAAA"), "5A景区");
+        assert_eq!(scenic_level_label("自然风光", ""), "");
+        assert_eq!(scenic_level_label("4A景区", "AAA"), "4A景区");
     }
 
     #[test]
@@ -1211,6 +3487,79 @@ mod tests {
         assert!(!is_secondary_poi_name("故宫博物院"));
         assert!(!is_secondary_poi_name("北海公园"));
         assert!(!is_secondary_poi_name("-北门"));
+    }
+
+    #[test]
+    fn village_committee_is_not_a_nature_spot() {
+        assert!(is_non_nature_text(
+            "昆山市周市镇新镇村村民委员会",
+            "风景名胜;风景名胜"
+        ));
+        assert!(is_non_nature_text(
+            "周市镇新镇社区",
+            "政府机构及社会团体;乡镇以下级政府及事业单位;村民委员会"
+        ));
+        assert!(!is_non_nature_text("周庄古镇", "风景名胜;风景名胜"));
+        assert!(!is_non_nature_text("阳澄湖", "风景名胜;湖泊"));
+        assert!(is_non_nature_text("新城香悦花园", "风景名胜;风景名胜"));
+        assert!(is_non_nature_text(
+            "万科金色家园",
+            "商务住宅;住宅区;住宅小区"
+        ));
+        assert!(!is_non_nature_text("云台花园公园", "风景名胜;公园"));
+        assert!(is_non_nature_text(
+            "上海中油白鹤石油燃气有限公司",
+            "风景名胜;风景名胜"
+        ));
+        assert!(is_non_nature_text(
+            "枫渡酒店(花溪公园花桥地铁站店)",
+            "风景名胜;公园广场;公园"
+        ));
+        assert!(is_non_nature_text("心悦广告", "风景名胜"));
+        assert!(!is_non_nature_text("荷花池", "风景名胜;湖泊"));
+        assert!(is_non_nature_text(
+            "阳澄湖大闸蟹",
+            "风景名胜;风景名胜"
+        ));
+        assert!(!is_non_nature_text("阳澄湖", "风景名胜;湖泊"));
+        assert!(!is_non_nature_text(
+            "花桥中央公园",
+            "体育休闲服务;公园广场;公园"
+        ));
+        assert!(is_non_nature_text(
+            "花桥",
+            "地名地址信息;热点地名;热点地名"
+        ));
+        assert!(is_non_nature_text(
+            "千灯服务区",
+            "风景名胜;风景名胜"
+        ));
+        assert!(is_non_nature_text(
+            "陆家镇陆家社区碧湖苑地上停车场",
+            "交通设施服务;停车场;公共停车场"
+        ));
+        assert!(is_non_nature_text(
+            "上海前纪叉车培训(陆家镇店)",
+            "科教文化服务;培训机构;培训机构"
+        ));
+        assert!(is_non_nature_text(
+            "跨越速运昆山陆家分拨(普洛斯物流园)",
+            "公司企业;公司;物流仓储"
+        ));
+        assert!(!is_non_nature_text("花溪公园", "风景名胜;公园广场;公园"));
+
+        let mut junk = named_poi("xinzhen", "昆山市周市镇新镇村村民委员会", 120.98, 31.47, "");
+        junk.types = "风景名胜".into();
+        let kept = filter_primary_pois(vec![
+            named_poi("zhouzhuang", "周庄古镇", 120.85, 31.12, ""),
+            junk,
+        ]);
+        assert_eq!(
+            kept.iter()
+                .map(|poi| poi.poi_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["zhouzhuang"]
+        );
     }
 
     fn sample_poi(lng: f64, lat: f64) -> PoiRecord {
@@ -1225,10 +3574,84 @@ mod tests {
             address: String::new(),
             types: String::new(),
             cover_url: String::new(),
+            parent_id: String::new(),
+            scenic_level: String::new(),
+            rating: String::new(),
+            open_time: String::new(),
+            tel: String::new(),
+            website: String::new(),
+            district_code: String::new(),
+            district_name: String::new(),
             favorited: false,
             visited: false,
             spot_id: None,
         }
+    }
+
+    fn named_poi(id: &str, name: &str, lng: f64, lat: f64, parent_id: &str) -> PoiRecord {
+        let mut poi = sample_poi(lng, lat);
+        poi.poi_id = id.into();
+        poi.name = name.into();
+        poi.parent_id = parent_id.into();
+        poi
+    }
+
+    #[test]
+    fn explore_hides_child_when_parent_is_in_list() {
+        let parent = named_poi("huqiu", "虎丘山风景区", 120.62, 31.33, "");
+        let child = named_poi("pagoda", "虎丘塔", 120.62, 31.33, "huqiu");
+        let kept = filter_explore_subsidiaries(vec![parent.clone(), child]);
+        assert_eq!(
+            kept.iter()
+                .map(|poi| poi.poi_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["huqiu"]
+        );
+    }
+
+    #[test]
+    fn explore_keeps_spot_when_amap_parent_is_missing_from_list() {
+        let zhuozheng = named_poi("zhuozheng", "拙政园", 120.63, 31.32, "suzhou-gardens");
+        let kept = filter_explore_subsidiaries(vec![zhuozheng.clone()]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].poi_id, "zhuozheng");
+    }
+
+    #[test]
+    fn explore_hides_nearby_name_prefix_child() {
+        let parent = named_poi("tiantan", "天坛公园", 116.41, 39.88, "");
+        let child = named_poi("huahai", "天坛公园花海", 116.412, 39.881, "");
+        let kept = filter_explore_subsidiaries(vec![parent.clone(), child]);
+        assert_eq!(
+            kept.iter()
+                .map(|poi| poi.poi_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tiantan"]
+        );
+    }
+
+    #[test]
+    fn explore_keeps_far_name_prefix_match() {
+        let parent = named_poi("tiantan", "天坛公园", 116.41, 39.88, "");
+        let child = named_poi("huahai", "天坛公园花海", 116.50, 39.88, "");
+        let kept = filter_explore_subsidiaries(vec![parent, child.clone()]);
+        assert!(kept.iter().any(|poi| poi.poi_id == "huahai"));
+    }
+
+    #[test]
+    fn explore_ignores_one_character_name_prefix() {
+        let flower = named_poi("hua", "花", 120.1, 30.2, "");
+        let other = named_poi("huahai", "花海", 120.101, 30.2, "");
+        let kept = filter_explore_subsidiaries(vec![flower, other]);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn explore_keeps_park_when_short_place_name_shares_prefix() {
+        let place = named_poi("huaqiao-place", "花桥", 121.106, 31.303, "");
+        let park = named_poi("central", "花桥中央公园", 121.116, 31.292, "");
+        let kept = filter_explore_subsidiaries(vec![place, park]);
+        assert!(kept.iter().any(|poi| poi.poi_id == "central"));
     }
 
     #[test]
@@ -1253,8 +3676,10 @@ mod tests {
     fn amap_error_reason_explains_quota() {
         assert!(amap_error_reason("USER_DAILY_QUERY_OVER_LIMIT").contains("超额"));
         assert!(amap_error_reason("CUQPS_HAS_EXCEEDED_THE_LIMIT").contains("超限"));
-        assert!(describe_amap_error("高德 POI 请求", "DAILY_QUERY_OVER_LIMIT")
-            .contains("高德 POI 请求失败"));
+        assert!(
+            describe_amap_error("高德 POI 请求", "DAILY_QUERY_OVER_LIMIT")
+                .contains("高德 POI 请求失败")
+        );
     }
 
     #[test]
@@ -1264,8 +3689,144 @@ mod tests {
 
     #[test]
     fn quota_and_invalid_key_are_fatal() {
-        assert!(is_fatal_amap_error("高德 POI 请求失败: 今日调用量已超额（USER_DAILY_QUERY_OVER_LIMIT）"));
-        assert!(is_fatal_amap_error("高德 POI 请求失败: Key 无效，请确认填写的是 Web 服务 Key"));
+        assert!(is_fatal_amap_error(
+            "高德 POI 请求失败: 今日调用量已超额（USER_DAILY_QUERY_OVER_LIMIT）"
+        ));
+        assert!(is_fatal_amap_error(
+            "高德 POI 请求失败: Key 无效，请确认填写的是 Web 服务 Key"
+        ));
         assert!(!is_fatal_amap_error("未找到该城市的自然景点 POI"));
+    }
+
+    #[test]
+    fn qps_is_recoverable_daily_quota_is_not() {
+        assert!(!is_unrecoverable_amap_error(
+            "高德 POI 请求失败: 调用频率超限，请稍后再试（CUQPS_HAS_EXCEEDED_THE_LIMIT）"
+        ));
+        assert!(!is_unrecoverable_amap_error("请求超时"));
+        assert!(is_unrecoverable_amap_error(
+            "高德 POI 请求失败: 今日调用量已超额（USER_DAILY_QUERY_OVER_LIMIT）"
+        ));
+        assert!(is_unrecoverable_amap_error(
+            "高德 POI 请求失败: Key 无效，请确认填写的是 Web 服务 Key"
+        ));
+    }
+
+    fn sample_regions() -> Regions {
+        Regions::from_test_data(crate::models::RegionsData {
+            version: "test".into(),
+            provinces: vec![
+                crate::models::ProvinceRef {
+                    code: "110000".into(),
+                    name: "北京市".into(),
+                    cities: vec![crate::models::CityRef {
+                        code: "110100".into(),
+                        name: "北京市".into(),
+                    }],
+                },
+                crate::models::ProvinceRef {
+                    code: "440000".into(),
+                    name: "广东省".into(),
+                    cities: vec![crate::models::CityRef {
+                        code: "440300".into(),
+                        name: "深圳市".into(),
+                    }],
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn location_from_regeo_maps_municipality_district() {
+        let json = r#"{
+          "status": "1",
+          "regeocode": {
+            "addressComponent": {
+              "province": "北京市",
+              "city": [],
+              "district": "海淀区",
+              "adcode": "110108"
+            }
+          }
+        }"#;
+        let resolved = location_from_regeo(&sample_regions(), json).unwrap();
+        assert_eq!(resolved.city_code, "110100");
+        assert_eq!(resolved.district_code, "110108");
+        assert_eq!(resolved.district_name, "海淀区");
+    }
+
+    #[test]
+    fn location_from_regeo_maps_prefecture_district() {
+        let json = r#"{
+          "status": "1",
+          "regeocode": {
+            "addressComponent": {
+              "province": "广东省",
+              "city": "深圳市",
+              "district": "福田区",
+              "adcode": "440304"
+            }
+          }
+        }"#;
+        let resolved = location_from_regeo(&sample_regions(), json).unwrap();
+        assert_eq!(resolved.province_name, "广东省");
+        assert_eq!(resolved.city_code, "440300");
+        assert_eq!(resolved.city_name, "深圳市");
+        assert_eq!(resolved.district_code, "440304");
+        assert_eq!(resolved.district_name, "福田区");
+        assert_eq!(resolved.street_name, "");
+    }
+
+    #[test]
+    fn location_from_regeo_reads_township() {
+        let json = r#"{
+          "status": "1",
+          "regeocode": {
+            "addressComponent": {
+              "province": "广东省",
+              "city": "深圳市",
+              "district": "福田区",
+              "township": "园岭街道",
+              "adcode": "440304"
+            }
+          }
+        }"#;
+        let resolved = location_from_regeo(&sample_regions(), json).unwrap();
+        assert_eq!(resolved.district_code, "440304");
+        assert_eq!(resolved.district_name, "福田区");
+        assert_eq!(resolved.street_name, "园岭街道");
+    }
+
+    #[test]
+    fn regeo_cache_key_rounds_to_four_decimals() {
+        assert_eq!(regeo_cache_key(116.397428, 39.90923), "116.3974,39.9092");
+        assert_eq!(
+            regeo_cache_key(116.397428, 39.90923),
+            regeo_cache_key(116.397449, 39.90923)
+        );
+        assert_ne!(
+            regeo_cache_key(116.3974, 39.9092),
+            regeo_cache_key(116.3984, 39.9092)
+        );
+    }
+
+    #[test]
+    fn empty_admin_cache_is_a_hit() {
+        let root = std::env::temp_dir().join(format!(
+            "mounting-empty-admin-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        write_city_districts_cache(&root, "320500", &[]).unwrap();
+        write_district_streets_cache(&root, "320583", &[]).unwrap();
+        assert_eq!(read_city_districts_cache(&root, "320500").unwrap().len(), 0);
+        assert_eq!(
+            read_district_streets_cache(&root, "320583").unwrap().len(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

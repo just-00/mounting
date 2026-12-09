@@ -1,8 +1,7 @@
 use crate::cache::RouteCache;
 use crate::db::Database;
-use crate::models::{NormalizedRoute, RoutePagination, RouteSearchResponse};
+use crate::models::{NormalizedRoute, RouteDetail, RoutePagination, RouteSearchResponse};
 use crate::routes::two_bulu::TwoBuluProvider;
-use crate::routes::two_bulu;
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 
@@ -19,15 +18,29 @@ pub async fn search_all(
     let mut provider_errors = HashMap::new();
     let mut pagination = HashMap::new();
     let sort_type = crate::routes::two_bulu::normalize_sort_type(sort_type);
+    let provider_id = TwoBuluProvider::id();
 
-    if providers.get("2bulu").copied().unwrap_or(true) {
-        match search_provider("2bulu", cache, keyword, force_refresh, storage_root, page, sort_type).await {
+    if providers.get(provider_id).copied().unwrap_or(true) {
+        match search_provider(
+            provider_id,
+            cache,
+            keyword,
+            force_refresh,
+            storage_root,
+            page,
+            sort_type,
+        )
+        .await
+        {
             Ok((mut list, page_info)) => {
                 routes.append(&mut list);
-                pagination.insert("2bulu".into(), page_info);
+                pagination.insert(provider_id.into(), page_info);
             }
             Err(err) => {
-                provider_errors.insert("2bulu".into(), format!("两步路暂不可用: {err}"));
+                provider_errors.insert(
+                    provider_id.into(),
+                    format!("{}暂不可用: {err}", TwoBuluProvider::label()),
+                );
             }
         }
     }
@@ -47,21 +60,30 @@ pub async fn get_detail(
     cache: &RouteCache,
     provider: &str,
     external_id: &str,
+    source_url: Option<&str>,
     force_refresh: bool,
-) -> Result<NormalizedRoute> {
+    storage_root: &std::path::Path,
+) -> Result<RouteDetail> {
     if !force_refresh {
-        if let Some(cached) = cache.read_detail(provider, external_id)? {
+        if let Some(mut cached) = cache.read_detail(provider, external_id)? {
+            cache.hydrate_detail_images(&mut cached).await;
             return Ok(cached);
         }
     }
 
-    let route = match provider {
-        "2bulu" => TwoBuluProvider::detail(&two_bulu::client()?, external_id).await?,
-        _ => bail!("未知路线数据源: {provider}"),
+    let mut detail = if provider == TwoBuluProvider::id() {
+        TwoBuluProvider::detail(storage_root, external_id, source_url).await?
+    } else {
+        bail!("未知路线数据源: {provider}")
     };
 
-    cache.write_detail(provider, external_id, &route)?;
-    Ok(route)
+    cache.write_detail(provider, external_id, &detail)?;
+    cache.hydrate_detail_images(&mut detail).await;
+    Ok(detail)
+}
+
+pub fn enrich_detail(db: &Database, detail: &mut RouteDetail) {
+    enrich_route(db, &mut detail.route);
 }
 
 pub fn enrich_route(db: &Database, route: &mut NormalizedRoute) {
@@ -82,19 +104,22 @@ async fn search_provider(
     sort_type: &str,
 ) -> Result<(Vec<NormalizedRoute>, RoutePagination)> {
     if !force_refresh {
-        if let Some(cached) = cache.read_search(provider, keyword, page, sort_type)? {
-            return Ok(cached);
+        if let Some((mut routes, pagination)) =
+            cache.read_search(provider, keyword, page, sort_type)?
+        {
+            cache.hydrate_route_images(&mut routes).await;
+            return Ok((routes, pagination));
         }
     }
 
-    let (routes, pagination) = match provider {
-        "2bulu" => TwoBuluProvider::search(storage_root, keyword, page, sort_type).await?,
-        _ => bail!("未知路线数据源: {provider}"),
+    let (mut routes, pagination) = if provider == TwoBuluProvider::id() {
+        TwoBuluProvider::search(storage_root, keyword, page, sort_type).await?
+    } else {
+        bail!("未知路线数据源: {provider}")
     };
 
-    if !routes.is_empty() {
-        cache.write_search(provider, keyword, page, sort_type, &routes, &pagination)?;
-    }
+    cache.write_search(provider, keyword, page, sort_type, &routes, &pagination)?;
+    cache.hydrate_route_images(&mut routes).await;
     Ok((routes, pagination))
 }
 

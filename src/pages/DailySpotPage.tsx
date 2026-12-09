@@ -1,16 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import type { DailySpotResponse } from "../types";
+import type { DailySpotResponse, PoiRecord } from "../types";
 
-export function DailySpotPage() {
+function placeLabel(province: string, city: string, district: string) {
+  const parts: string[] = [];
+  for (const part of [province, city, district]) {
+    const name = part.trim();
+    if (!name || parts[parts.length - 1] === name) continue;
+    parts.push(name);
+  }
+  return parts.join(" · ");
+}
+
+interface Props {
+  onOpenExplore?: (poi: PoiRecord, mode?: "poi" | "place") => void;
+}
+
+export function DailySpotPage({ onOpenExplore }: Props) {
   const [data, setData] = useState<DailySpotResponse | null>(null);
   const [prefetchError, setPrefetchError] = useState<string | null>(null);
+  const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  const [resolvedDistrict, setResolvedDistrict] = useState({ code: "", name: "" });
 
   const load = useCallback(async () => {
     const result = await api.getDailySpot();
     setData(result);
     if (result.status === "ready" && result.poi) {
+      setWaitingSince(null);
       setPrefetchError(null);
       return;
     }
@@ -33,6 +50,17 @@ export function DailySpotPage() {
     let cancelled = false;
 
     const bootstrap = async () => {
+      const result = await api.getDailySpot();
+      if (cancelled) return;
+      setData(result);
+      if (result.status === "ready" && result.poi) {
+        setWaitingSince(null);
+        setPrefetchError(null);
+        return;
+      }
+      if (result.status === "error" && result.message) {
+        setPrefetchError(result.message);
+      }
       try {
         await api.ensurePoiPrefetch();
       } catch (err) {
@@ -78,13 +106,48 @@ export function DailySpotPage() {
     if (!waiting) {
       return;
     }
+    if (waitingSince === null) {
+      setWaitingSince(Date.now());
+    }
 
     const timer = window.setInterval(() => {
       load().catch(console.error);
     }, 2000);
 
     return () => window.clearInterval(timer);
-  }, [load, waiting]);
+  }, [load, waiting, waitingSince]);
+
+  const poiId = data?.status === "ready" ? data.poi?.poi_id : null;
+  const storedDistrictName = data?.poi?.district_name ?? "";
+  const storedDistrictCode = data?.poi?.district_code ?? "";
+  const poiLng = data?.poi?.longitude;
+  const poiLat = data?.poi?.latitude;
+
+  useEffect(() => {
+    if (!poiId) {
+      setResolvedDistrict({ code: "", name: "" });
+      return;
+    }
+    if (storedDistrictName.trim()) {
+      setResolvedDistrict({ code: storedDistrictCode, name: storedDistrictName });
+      return;
+    }
+    if (poiLng == null || poiLat == null) return;
+    let cancelled = false;
+    api
+      .resolveLocation(poiLng, poiLat)
+      .then((resolved) => {
+        if (cancelled) return;
+        setResolvedDistrict({
+          code: resolved.district_code,
+          name: resolved.district_name,
+        });
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+  }, [poiId, poiLat, poiLng, storedDistrictCode, storedDistrictName]);
 
   if (!data) {
     return <div className="empty-state">加载中…</div>;
@@ -112,23 +175,56 @@ export function DailySpotPage() {
   }
 
   if (data.status !== "ready" || !data.poi) {
+    const waitedSec =
+      waitingSince === null ? 0 : Math.max(0, Math.floor((Date.now() - waitingSince) / 1000));
     return (
       <div className="daily-page empty-state">
         <h2>{data.message || "正在加载景点数据…"}</h2>
         <p className="muted">正在拉取推荐区域的景点，拿到第一个就会展示</p>
+        {waitedSec > 0 && <p className="muted">已等待 {waitedSec} 秒</p>}
       </div>
     );
   }
 
   const poi = data.poi;
   const image = poi.cover_url || "https://picsum.photos/seed/mounting/1200/800";
+  const placePoi = {
+    ...poi,
+    district_code: resolvedDistrict.code || poi.district_code,
+    district_name: resolvedDistrict.name || poi.district_name,
+  };
+  const locationText = placeLabel(placePoi.province_name, placePoi.city_name, placePoi.district_name);
 
   return (
     <div className="daily-page">
       <img className="daily-image card" src={image} alt={poi.name} />
-      <h1 className="daily-title">{poi.name}</h1>
+      <h1 className="daily-title">
+        {onOpenExplore ? (
+          <button
+            type="button"
+            className="daily-title-btn"
+            title="在探索中查看"
+            onClick={() => onOpenExplore(poi)}
+          >
+            {poi.name}
+          </button>
+        ) : (
+          poi.name
+        )}
+      </h1>
       <p className="muted">
-        {poi.province_name} · {poi.city_name}
+        {onOpenExplore ? (
+          <button
+            type="button"
+            className="daily-title-btn"
+            title="在探索中查看该地点"
+            onClick={() => onOpenExplore(placePoi, "place")}
+          >
+            {locationText}
+          </button>
+        ) : (
+          locationText
+        )}
       </p>
     </div>
   );

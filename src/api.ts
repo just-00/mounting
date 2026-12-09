@@ -8,6 +8,8 @@ import type {
   PoiRecord,
   DistrictRef,
   RegionsData,
+  ResolvedLocation,
+  RouteDetail,
   RouteRecord,
   RouteSearchResponse,
   SetupStatus,
@@ -35,17 +37,39 @@ export const api = {
     invoke<{ longitude: number; latitude: number }>("get_device_location"),
   getPoisByCity: (cityCode: string) =>
     invoke<PoiRecord[]>("get_pois_by_city", { cityCode }),
+  getPoisInBounds: (minLng: number, minLat: number, maxLng: number, maxLat: number) =>
+    invoke<PoiRecord[]>("get_pois_in_bounds", { minLng, minLat, maxLng, maxLat }),
   getCityCenter: (cityCode: string) =>
     invoke<[number, number]>("get_city_center", { cityCode }),
   getCityDistricts: (cityCode: string) =>
     invoke<DistrictRef[]>("get_city_districts", { cityCode }),
-  ensureCityPoi: (cityCode: string, rebuild?: boolean) =>
-    invoke<number>("ensure_city_poi", { cityCode, rebuild }),
+  getDistrictStreets: (districtCode: string) =>
+    invoke<DistrictRef[]>("get_district_streets", { districtCode }),
+  resolveLocation: (longitude: number, latitude: number) =>
+    invoke<ResolvedLocation>("resolve_location", { longitude, latitude }),
+  ensureCityPoi: (
+    cityCode: string,
+    rebuild?: boolean,
+    background?: boolean,
+    districtCode?: string,
+  ) => invoke<number>("ensure_city_poi", { cityCode, rebuild, background, districtCode }),
   ensurePoiPrefetch: () => invoke<boolean>("ensure_poi_prefetch"),
   startPoiPrefetch: () => invoke<void>("start_poi_prefetch"),
   getDailySpot: () => invoke<DailySpotResponse>("get_daily_spot"),
   searchRoutes: (keyword: string, forceRefresh?: boolean, page?: number, sortType?: string) =>
     invoke<RouteSearchResponse>("search_routes", { keyword, forceRefresh, page, sortType }),
+  getRouteDetail: (
+    provider: string,
+    externalId: string,
+    sourceUrl?: string,
+    forceRefresh?: boolean,
+  ) =>
+    invoke<RouteDetail>("get_route_detail", {
+      provider,
+      externalId,
+      sourceUrl,
+      forceRefresh,
+    }),
   toggleSpotFavorite: (poi: PoiRecord) =>
     invoke<boolean>("toggle_spot_favorite", { poi }),
   toggleSpotVisited: (poi: PoiRecord) =>
@@ -71,14 +95,33 @@ export const api = {
   getMediaAbsolutePath: (relative: string) =>
     invoke<string>("get_media_absolute_path", { relative }),
   clearRouteCache: () => invoke<void>("clear_route_cache"),
-  rebuildCityPoiCache: (cityCode: string) =>
-    invoke<number>("rebuild_city_poi_cache", { cityCode }),
   changeStorageRoot: (path: string) =>
     invoke<AppConfig>("change_storage_root", { path }),
   getTwoBuluSessionStatus: () =>
     invoke<TwoBuluSessionStatus>("get_two_bulu_session_status"),
   importTwoBuluCookies: (cookieHeader: string) =>
     invoke<TwoBuluSessionStatus>("import_two_bulu_cookies", { cookieHeader }),
+  llmChat: (requestId: string, messages: { role: string; content: string }[]) =>
+    invoke<{ content: string }>("llm_chat", { requestId, messages }),
+  resolveExploreCandidates: (request: {
+    requestId: string;
+    candidates: Array<{
+      kind: string;
+      name: string;
+      city?: string;
+      searchKeyword?: string;
+      reason?: string;
+    }>;
+    cityCode?: string;
+    cityName?: string;
+    districtName?: string;
+    streetName?: string;
+    question?: string;
+  }) =>
+    invoke<{ requestId: string; names: string[]; emptyHint?: string | null }>(
+      "resolve_explore_candidates",
+      { request },
+    ),
 };
 
 export function providerLabel(id: string): string {

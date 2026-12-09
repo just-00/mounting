@@ -65,16 +65,16 @@ describe("friendlyLocateError", () => {
 
   it("does not fold Mac unbundled errors into the VPN copy", () => {
     const unbundled =
-      "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的 mounting.app，或直接手动勾选省份。";
+      "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的走山.app，或直接手动勾选省份。";
     expect(isMacUnbundledLocateError(unbundled)).toBe(true);
-    expect(friendlyLocateError(unbundled)).toContain("mounting.app");
+    expect(friendlyLocateError(unbundled)).toContain("走山.app");
     expect(friendlyLocateError(unbundled)).toContain("打包");
     expect(friendlyLocateError(unbundled)).not.toMatch(/VPN|专用代理/);
   });
 
   it("keeps IP empty-province errors about the network, not the .app", () => {
     expect(friendlyLocateError("无法识别当前省份")).toContain("VPN");
-    expect(friendlyLocateError("无法识别当前省份")).not.toContain("mounting.app");
+    expect(friendlyLocateError("无法识别当前省份")).not.toContain("走山.app");
   });
 });
 
@@ -88,7 +88,7 @@ describe("unbundled Mac locate", () => {
             timeoutMs: 40,
             run: async () => {
               throw new Error(
-                "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的 mounting.app，或直接手动勾选省份。",
+                "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的走山.app，或直接手动勾选省份。",
               );
             },
           },
@@ -96,6 +96,6 @@ describe("unbundled Mac locate", () => {
         ],
         500,
       ),
-    ).rejects.toThrow(/mounting\.app/);
+    ).rejects.toThrow(/走山\.app/);
   });
 });

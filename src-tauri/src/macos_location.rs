@@ -2,8 +2,8 @@
 //! WKWebView 不会转发网页地理定位权限；权限弹窗要靠 startUpdatingLocation。
 
 use crate::location_plan::{
-    is_bundled_macos_app, location_start_plan, AuthStatus, NATIVE_LOCATION_TIMEOUT, PERMISSION_HINT,
-    SERVICES_OFF_HINT, UNBUNDLED_HINT,
+    is_bundled_macos_app, location_start_plan, AuthStatus, NATIVE_LOCATION_TIMEOUT,
+    PERMISSION_HINT, SERVICES_OFF_HINT, UNBUNDLED_HINT,
 };
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::Retained;
@@ -26,7 +26,8 @@ struct Coordinate {
 }
 
 unsafe impl Encode for Coordinate {
-    const ENCODING: Encoding = Encoding::Struct("CLLocationCoordinate2D", &[f64::ENCODING, f64::ENCODING]);
+    const ENCODING: Encoding =
+        Encoding::Struct("CLLocationCoordinate2D", &[f64::ENCODING, f64::ENCODING]);
 }
 
 struct DelegateIvars {
@@ -84,7 +85,13 @@ impl LocationDelegate {
     }
 
     fn complete(&self, result: Result<(f64, f64), String>) {
-        if let Some(tx) = self.ivars().tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(tx) = self
+            .ivars()
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = tx.send(result);
         }
     }
@@ -117,7 +124,7 @@ pub async fn request_location(app: &AppHandle) -> Result<(f64, f64), String> {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("定位已取消".into()),
         Err(_) => Err(
-            "系统定位超时。请确认已开启定位服务并允许 mounting 访问位置，或手动勾选省份。".into(),
+            "系统定位超时。请确认已开启定位服务并允许走山访问位置，或手动勾选省份。".into(),
         ),
     };
     if result.is_err() {

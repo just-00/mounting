@@ -24,6 +24,8 @@ body {
     radial-gradient(circle at top left, rgba(45, 106, 79, 0.12), transparent 28%),
     radial-gradient(circle at bottom right, rgba(188, 108, 37, 0.1), transparent 24%),
     var(--color-bg);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 button,
@@ -35,6 +37,17 @@ textarea {
 
 button {
   cursor: pointer;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"],
+.note-item,
+.route-detail-description,
+.route-detail-source {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .btn:disabled {
@@ -131,6 +144,64 @@ button {
   flex-wrap: wrap;
 }
 
+.explore-toolbar .explore-filter {
+  width: 8.25rem;
+  min-width: 8.25rem;
+  max-width: 8.25rem;
+  flex: 0 0 8.25rem;
+}
+
+.explore-toolbar .explore-filter-kind {
+  width: 9.5rem;
+  min-width: 9.5rem;
+  max-width: 9.5rem;
+  flex: 0 0 9.5rem;
+}
+
+.explore-toolbar .explore-locate-btn {
+  display: inline-grid;
+  justify-items: center;
+  align-items: center;
+  width: 8.75rem;
+  min-width: 8.75rem;
+  flex: 0 0 8.75rem;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.explore-toolbar .explore-locate-btn::before {
+  content: "定位当前位置";
+  grid-area: 1 / 1;
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.explore-toolbar .explore-locate-btn .explore-locate-text {
+  grid-area: 1 / 1;
+}
+
+.explore-toolbar .explore-locate-btn.is-located:disabled {
+  opacity: 1;
+  background: #e4dfd4;
+  color: var(--color-muted);
+  border-color: var(--color-border);
+  cursor: default;
+}
+
+.explore-toolbar .explore-filter-distance {
+  width: 7.25rem;
+  min-width: 7.25rem;
+  max-width: 7.25rem;
+  flex: 0 0 7.25rem;
+}
+
+.explore-location-error {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
 .explore-recent-cities {
   display: flex;
   align-items: center;
@@ -141,6 +212,24 @@ button {
 .explore-recent-cities .btn {
   padding: 6px 10px;
   font-size: 0.85rem;
+  transition: none;
+  opacity: 1;
+}
+
+.explore-recent-cities .btn:disabled {
+  opacity: 1;
+  cursor: pointer;
+}
+
+.explore-recent-cities .btn-primary,
+.explore-recent-cities .btn-primary:hover,
+.explore-recent-cities .btn-primary:active,
+.explore-recent-cities .btn-primary:focus,
+.explore-recent-cities .btn-primary:disabled {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+  opacity: 1;
 }
 
 .explore-grid {
@@ -163,6 +252,19 @@ button {
   position: relative;
   min-height: 0;
   height: 100%;
+}
+
+.explore-map-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 18px;
+  background: rgba(244, 241, 234, 0.78);
+  color: var(--color-muted);
+  pointer-events: none;
 }
 
 .explore-grid .explore-map-wrap .map-container {
@@ -212,18 +314,163 @@ button {
   padding: 16px;
 }
 
-.explore-poi-header {
+.explore-panel-tabs {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.explore-panel-layer {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.explore-panel-layer.is-hidden {
+  display: none;
+}
+
+.explore-qa-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.explore-qa-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.explore-qa-empty {
+  color: var(--color-muted);
+  font-size: 0.95rem;
+}
+
+.explore-qa-suggestions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
-  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.explore-qa-bubble {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.explore-qa-bubble p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+
+.explore-qa-bubble p:last-child {
+  margin-bottom: 0;
+}
+
+.explore-qa-user {
+  align-self: flex-end;
+  background: #e8efe9;
+  max-width: 92%;
+}
+
+.explore-qa-assistant {
+  align-self: stretch;
+}
+
+.explore-qa-card {
+  margin-top: 8px;
+}
+
+.explore-qa-input {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.explore-qa-input input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: var(--color-surface);
+}
+
+.explore-poi-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
   margin-bottom: 12px;
   flex-shrink: 0;
 }
 
 .explore-poi-header strong {
   min-width: 0;
+}
+
+.explore-poi-facts {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+  line-height: 1.45;
+}
+
+.explore-poi-fact {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: start;
+}
+
+.explore-poi-fact-label {
+  white-space: nowrap;
+}
+
+.explore-poi-fact-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.explore-poi-hours {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.explore-poi-hours span {
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.explore-poi-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--color-accent, #bc6c25);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.explore-poi-link:hover {
+  text-decoration: underline;
 }
 
 .explore-poi-actions {
@@ -309,6 +556,19 @@ button {
   flex-direction: column;
   gap: 6px;
   margin-bottom: 14px;
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.field input + .field-hint,
+.field textarea + .field-hint,
+.field .field-hint + textarea {
+  margin-top: -2px;
 }
 
 .field label {
@@ -418,6 +678,20 @@ button {
   max-width: 36em;
 }
 
+.daily-title-btn {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.daily-title-btn:hover {
+  color: var(--color-primary);
+}
+
 .sub-tabs {
   display: flex;
   gap: 8px;
@@ -485,6 +759,175 @@ button {
   max-height: 90vh;
   overflow: auto;
   padding: 20px;
+}
+
+.location-consent-modal {
+  width: min(420px, 100%);
+}
+
+.location-consent-modal h3 {
+  margin-top: 0;
+}
+
+.route-detail-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(28, 43, 33, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  padding: 20px;
+}
+
+.route-detail-popover {
+  width: min(680px, 100%);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 20px;
+}
+
+.route-detail-popover-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.route-detail-stats {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.route-detail-stats-primary {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.route-detail-stats-secondary {
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+}
+
+.route-detail-stat {
+  background: #f4f1ea;
+  border-radius: 12px;
+  padding: 10px 8px;
+  text-align: center;
+}
+
+.route-detail-stat-primary {
+  color: #fff;
+}
+
+.route-detail-stat-primary[data-label="总里程"] {
+  background: #12b76a;
+}
+
+.route-detail-stat-primary[data-label="累计爬升"] {
+  background: #f08c00;
+}
+
+.route-detail-stat-primary[data-label="最高海拔"] {
+  background: #9a7b5c;
+}
+
+.route-detail-stat-primary[data-label="运动耗时"] {
+  background: #1c8adb;
+}
+
+.route-detail-stat-primary[data-label="轨迹编号"] {
+  background: #7b6d8a;
+}
+
+.route-detail-stat strong {
+  display: block;
+  font-size: 1rem;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-detail-stat[data-label="作者"] strong {
+  height: 1.3em;
+}
+
+.route-detail-stat span {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--color-muted);
+  line-height: 1.3;
+}
+
+.route-detail-stat-primary span {
+  color: rgba(255, 255, 255, 0.86);
+  font-weight: 700;
+}
+
+.route-detail-block {
+  margin-bottom: 14px;
+}
+
+.route-detail-block-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  margin-bottom: 8px;
+}
+
+.route-detail-block-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.route-detail-block-inline .route-detail-block-title {
+  margin-bottom: 0;
+}
+
+.route-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.route-detail-tags span {
+  background: #e8efe9;
+  color: var(--color-primary-dark);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+.route-detail-description {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.route-detail-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.route-detail-photo {
+  display: block;
+  width: 112px;
+  height: 112px;
+  object-fit: cover;
+  border-radius: 12px;
+  flex: 0 0 112px;
+}
+
+.route-detail-source {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
 }
 
 .empty-state {
@@ -555,6 +998,33 @@ button {
   color: white;
 }
 
+.user-location-marker {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.user-location-pin {
+  width: 25px;
+  height: 34px;
+  display: block;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.user-location-marker .poi-label {
+  margin-bottom: 8px;
+  color: #1d4fbf;
+  pointer-events: none;
+}
+
+.user-location-marker.is-selected .poi-label {
+  background: #2d7dff;
+  color: #fff;
+}
+
 .explore-poi-item {
   display: grid;
   grid-template-columns: 72px 1fr;
@@ -621,4 +1091,20 @@ button {
   .explore-grid .explore-map-wrap {
     height: 420px;
   }
+}
+
+.toast {
+  position: fixed;
+  top: 38%;
+  left: 50%;
+  z-index: 80;
+  transform: translate(-50%, -50%);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--color-primary-dark);
+  color: #fff;
+  box-shadow: var(--shadow);
+  font-size: 0.95rem;
+  font-weight: 700;
+  pointer-events: none;
 }

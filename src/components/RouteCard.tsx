@@ -1,5 +1,7 @@
+import { useState } from "react";
+import { routeImageSrc } from "../routeDetail";
 import type { NormalizedRoute } from "../types";
-import { openRouteDetail } from "../routeDetail";
+import { RouteDetailPopover } from "./RouteDetailPopover";
 
 interface Props {
   route: NormalizedRoute;
@@ -35,7 +37,8 @@ function statBits(route: NormalizedRoute) {
 }
 
 export function RouteCard({ route, onFavorite, onVisited }: Props) {
-  const imageUrl = route.cover_url || route.track_preview_url;
+  const [detailOpen, setDetailOpen] = useState(false);
+  const imageUrl = routeImageSrc(route.cover_url || route.track_preview_url);
   const meta = metaBits(route);
   const date = dateBits(route);
   const stats = statBits(route);
@@ -46,6 +49,7 @@ export function RouteCard({ route, onFavorite, onVisited }: Props) {
         <img
           src={imageUrl}
           alt={route.title}
+          decoding="async"
           onError={(e) => {
             (e.target as HTMLImageElement).style.display = "none";
           }}
@@ -79,7 +83,7 @@ export function RouteCard({ route, onFavorite, onVisited }: Props) {
             disabled={!route.source_url}
             onClick={(e) => {
               e.stopPropagation();
-              openRouteDetail(route);
+              setDetailOpen(true);
             }}
           >
             详情
@@ -104,6 +108,9 @@ export function RouteCard({ route, onFavorite, onVisited }: Props) {
           </button>
         </div>
       </div>
+      {detailOpen ? (
+        <RouteDetailPopover route={route} onClose={() => setDetailOpen(false)} />
+      ) : null}
     </div>
   );
 }

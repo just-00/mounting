@@ -1,25 +1,12 @@
-import { withTimeout } from "./locateAttempts";
+import { preloadAmapScript } from "./components/AmapView";
+import {
+  LOCATE_TIMEOUTS_MS,
+  shouldTryBrowserGeolocation,
+  withTimeout,
+} from "./locateAttempts";
 
-function loadAmapJs(amapKey: string): Promise<void> {
-  if (window.AMap) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[src*="webapi.amap.com/maps"]');
-    if (existing) {
-      if (window.AMap) {
-        resolve();
-        return;
-      }
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("高德 JS API 加载失败")), { once: true });
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(amapKey)}&plugin=AMap.CitySearch`;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("高德 JS API 加载失败，请确认 Key 已开通 JS API"));
-    document.head.appendChild(script);
-  });
-}
+export type GeoPoint = { longitude: number; latitude: number };
+
 
 function plugin(name: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -45,13 +32,79 @@ function getLocalCityProvince(): Promise<string> {
   });
 }
 
-export async function locateRawProvince(amapKey: string): Promise<string> {
-  await withTimeout(loadAmapJs(amapKey), 8000, "高德 JS API 加载");
-  await withTimeout(plugin("AMap.CitySearch"), 5000, "高德城市定位插件");
-  return withTimeout(getLocalCityProvince(), 6000, "高德城市定位");
+function pointFromUnknown(value: unknown): GeoPoint | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as { lng?: unknown; lat?: unknown; longitude?: unknown; latitude?: unknown };
+  const lng = Number(record.lng ?? record.longitude ?? (Array.isArray(value) ? value[0] : undefined));
+  const lat = Number(record.lat ?? record.latitude ?? (Array.isArray(value) ? value[1] : undefined));
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+  if (Math.abs(lng) < Number.EPSILON && Math.abs(lat) < Number.EPSILON) return null;
+  return { longitude: lng, latitude: lat };
 }
 
-export function getBrowserCoordinates(): Promise<{ longitude: number; latitude: number }> {
+export function pointFromCitySearchResult(result: {
+  bounds?: { getCenter?: () => unknown };
+  center?: unknown;
+  position?: unknown;
+  rectangle?: string;
+  info?: string;
+}): GeoPoint | null {
+  const fromBounds = pointFromUnknown(result.bounds?.getCenter?.());
+  if (fromBounds) return fromBounds;
+  const fromCenter = pointFromUnknown(result.center) ?? pointFromUnknown(result.position);
+  if (fromCenter) return fromCenter;
+  const parts = String(result.rectangle ?? "")
+    .split(/[,;]/)
+    .map(Number);
+  if (parts.length >= 4 && parts.every(Number.isFinite)) {
+    return {
+      longitude: (parts[0] + parts[2]) / 2,
+      latitude: (parts[1] + parts[3]) / 2,
+    };
+  }
+  return null;
+}
+
+function getLocalCityCoordinates(): Promise<GeoPoint> {
+  return new Promise((resolve, reject) => {
+    const citySearch = new window.AMap.CitySearch();
+    citySearch.getLocalCity((status: string, result: Parameters<typeof pointFromCitySearchResult>[0]) => {
+      const point = status === "complete" ? pointFromCitySearchResult(result ?? {}) : null;
+      if (point) {
+        resolve(point);
+        return;
+      }
+      reject(new Error(result?.info || "高德城市定位失败"));
+    });
+  });
+}
+
+export async function locateRawProvince(amapKey: string): Promise<string> {
+  await withTimeout(preloadAmapScript(amapKey), 8000, "高德 JS API 加载");
+  await withTimeout(plugin("AMap.CitySearch"), 8000, "高德城市定位插件");
+  return withTimeout(getLocalCityProvince(), 10_000, "高德城市定位");
+}
+
+export async function locateAmapCityCoordinates(amapKey: string): Promise<GeoPoint> {
+  if (!amapKey.trim()) {
+    throw new Error("高德 API Key 未配置");
+  }
+  await withTimeout(preloadAmapScript(amapKey), 8000, "高德 JS API 加载");
+  await withTimeout(plugin("AMap.CitySearch"), 8000, "高德城市定位插件");
+  return withTimeout(getLocalCityCoordinates(), 10_000, "高德城市定位");
+}
+
+export function geolocationErrorMessage(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = Number((err as GeolocationPositionError).code);
+    if (code === 1) return "定位权限被拒绝，请在系统设置中开启位置服务";
+    if (code === 2) return "暂时无法获取位置";
+    if (code === 3) return "定位超时";
+  }
+  return err instanceof Error ? err.message : String(err || "浏览器定位失败");
+}
+
+export function getBrowserCoordinates(): Promise<GeoPoint> {
   return withTimeout(
     new Promise((resolve, reject) => {
       if (!navigator.geolocation) {
@@ -64,11 +117,56 @@ export function getBrowserCoordinates(): Promise<{ longitude: number; latitude: 
             longitude: pos.coords.longitude,
             latitude: pos.coords.latitude,
           }),
-        (err) => reject(new Error(err.message || "浏览器定位失败")),
+        (err) => reject(new Error(geolocationErrorMessage(err))),
         { enableHighAccuracy: false, timeout: 3500, maximumAge: 5 * 60 * 1000 },
       );
     }),
-    4000,
+    LOCATE_TIMEOUTS_MS.browser,
     "浏览器定位",
   );
+}
+
+export async function readExploreCoordinates(options: {
+  amapKey: string;
+  getNativeLocation: () => Promise<GeoPoint>;
+  getBrowserLocation?: () => Promise<GeoPoint>;
+  getAmapLocation?: (amapKey: string) => Promise<GeoPoint>;
+  userAgent?: string;
+}): Promise<GeoPoint> {
+  let lastError: unknown = new Error("定位失败");
+
+  try {
+    return await withTimeout(
+      options.getNativeLocation(),
+      LOCATE_TIMEOUTS_MS.native,
+      "系统定位",
+    );
+  } catch (error) {
+    lastError = error;
+  }
+
+  if (shouldTryBrowserGeolocation(options.userAgent)) {
+    try {
+      const getBrowser = options.getBrowserLocation ?? getBrowserCoordinates;
+      return await withTimeout(getBrowser(), LOCATE_TIMEOUTS_MS.browser, "浏览器定位");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  const amapKey = options.amapKey.trim();
+  if (!amapKey) {
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  try {
+    const getAmap = options.getAmapLocation ?? locateAmapCityCoordinates;
+    // CitySearch already has its own timeouts (script + plugin + IP city).
+    // Wrapping again in 8s would expire during cold start while the JS API is still loading.
+    return await getAmap(amapKey);
+  } catch (error) {
+    lastError = error;
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }

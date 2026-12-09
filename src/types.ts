@@ -15,6 +15,9 @@ export interface AppConfig {
   app_name: string;
   storage_root: string | null;
   amap_key: string;
+  llm_api_key: string;
+  llm_base_url: string;
+  llm_model: string;
   onboarding_complete: boolean;
   tabs: TabConfig[];
   recommendation: RecommendationConfig;
@@ -30,6 +33,15 @@ export interface DistrictRef {
   code: string;
   name: string;
   center: [number, number];
+}
+
+export interface ResolvedLocation {
+  province_name: string;
+  city_code: string;
+  city_name: string;
+  district_code: string;
+  district_name: string;
+  street_name: string;
 }
 
 export interface ProvinceRef {
@@ -54,6 +66,14 @@ export interface PoiRecord {
   address: string;
   types: string;
   cover_url: string;
+  parent_id: string;
+  scenic_level: string;
+  rating: string;
+  open_time: string;
+  tel: string;
+  website: string;
+  district_code: string;
+  district_name: string;
   favorited: boolean;
   visited: boolean;
   spot_id: string | null;
@@ -86,6 +106,33 @@ export interface NormalizedRoute {
   favorited: boolean;
   visited: boolean;
   route_id: string | null;
+}
+
+export interface RouteDetailStat {
+  label: string;
+  value: string;
+}
+
+export interface RouteWaypoint {
+  name: string;
+  distance: string | null;
+  recorded_at: string | null;
+  photo_url: string | null;
+  kind: string | null;
+}
+
+export interface RouteDetail {
+  route: NormalizedRoute;
+  track_no: string | null;
+  activity_type: string | null;
+  moving_duration: string | null;
+  avg_speed: string | null;
+  max_elevation: string | null;
+  description: string | null;
+  tags: string[];
+  photos: string[];
+  stats: RouteDetailStat[];
+  waypoints: RouteWaypoint[];
 }
 
 export interface RouteSearchResponse {

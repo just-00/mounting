@@ -4,11 +4,11 @@ use std::time::Duration;
 pub const NATIVE_LOCATION_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const PERMISSION_HINT: &str =
-    "未获得定位权限。请在「系统设置 → 隐私与安全性 → 定位服务」中允许 mounting 访问位置，或手动勾选省份。";
+    "未获得定位权限。请在「系统设置 → 隐私与安全性 → 定位服务」中允许走山访问位置，或手动勾选省份。";
 pub const SERVICES_OFF_HINT: &str =
     "系统定位服务未开启。请在「系统设置 → 隐私与安全性 → 定位服务」中打开后重试，或手动勾选省份。";
 pub const UNBUNDLED_HINT: &str =
-    "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的 mounting.app，或直接手动勾选省份。";
+    "当前是开发模式，macOS 不会弹出定位权限。请打开打包后的走山.app，或直接手动勾选省份。";
 
 pub const AUTH_NOT_DETERMINED: i32 = 0;
 pub const AUTH_RESTRICTED: i32 = 1;
@@ -177,7 +177,7 @@ mod tests {
     fn unbundled_binary_aborts_before_waiting_for_corelocation() {
         use std::path::Path;
         assert!(UNBUNDLED_HINT.contains("开发模式"));
-        assert!(UNBUNDLED_HINT.contains("mounting.app"));
+        assert!(UNBUNDLED_HINT.contains("走山.app"));
         let unbundled = location_start_plan(AuthStatus::NotDetermined);
         assert!(unbundled.abort_message.is_none());
         assert!(

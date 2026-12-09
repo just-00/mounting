@@ -16,13 +16,13 @@ pub fn save_media_from_path(
         .unwrap_or("")
         .to_lowercase();
 
-    let media_type = if is_video_ext(&ext) {
-        "video"
-    } else {
-        "image"
-    };
+    let media_type = if is_video_ext(&ext) { "video" } else { "image" };
 
-    let sub = if entity_type == "spot" { "spots" } else { "routes" };
+    let sub = if entity_type == "spot" {
+        "spots"
+    } else {
+        "routes"
+    };
     let dir = media_root(storage_root).join(sub).join(entity_id);
     fs::create_dir_all(&dir)?;
 
@@ -42,10 +42,7 @@ pub fn save_media_from_path(
 }
 
 fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" | "wmv"
-    )
+    matches!(ext, "mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" | "wmv")
 }
 
 fn compress_image(source: &Path, dest: &Path) -> Result<()> {

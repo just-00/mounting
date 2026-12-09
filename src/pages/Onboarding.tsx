@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { LocateProvinceButton } from "./LocateProvinceButton";
+import { LocateProvinceButton } from "../components/LocateProvinceButton";
 import type { AppConfig, ProvinceRef } from "../types";
 
 interface Props {
@@ -89,7 +89,7 @@ export function Onboarding({ onComplete }: Props) {
         ...config,
         storage_root: storagePath,
         amap_key: amapKey,
-        app_name: "mounting",
+        app_name: "走山",
         recommendation: {
           provinces: selectedProvinces,
           cities,
@@ -103,7 +103,7 @@ export function Onboarding({ onComplete }: Props) {
 
   return (
     <div className="card onboarding">
-      <h1>欢迎使用 mounting</h1>
+      <h1>欢迎使用走山</h1>
       <p className="muted">探索自然景点，记录你的徒步旅程</p>
       {error && <p style={{ color: "#b00020" }}>{error}</p>}
 
@@ -156,7 +156,7 @@ export function Onboarding({ onComplete }: Props) {
         <>
           <h3>步骤 3 / 4 · 推荐区域</h3>
           <p className="muted">
-            定位可选。Mac 需用打包后的 mounting.app 才会弹出系统定位权限；也可直接手动勾选省份。
+            定位可选。Mac 需用打包后的走山.app 才会弹出系统定位权限；也可直接手动勾选省份。
           </p>
           <div className="region-toolbar">
             <LocateProvinceButton
@@ -208,7 +208,7 @@ export function Onboarding({ onComplete }: Props) {
               上一步
             </button>
             <button className="btn btn-primary" onClick={finish}>
-              进入 mounting
+              进入走山
             </button>
           </div>
         </>
