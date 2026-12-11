@@ -5,12 +5,16 @@ import {
   LOCATE_TIMEOUTS_MS,
   runLocateAttempts,
   shouldTryBrowserGeolocation,
+  shouldTryNativeLocation,
   withTimeout,
 } from "./locateAttempts";
 
 describe("locate timeouts", () => {
   it("keeps native and overall budgets short enough that 定位中 cannot stick", () => {
     expect(LOCATE_TIMEOUTS_MS.native).toBeLessThanOrEqual(12_000);
+    expect(LOCATE_TIMEOUTS_MS.browserQuick).toBeLessThanOrEqual(3_000);
+    expect(LOCATE_TIMEOUTS_MS.browserPrecise).toBeLessThanOrEqual(6_000);
+    expect(LOCATE_TIMEOUTS_MS.browser).toBeLessThanOrEqual(8_000);
     expect(LOCATE_TIMEOUTS_MS.overall).toBeLessThanOrEqual(20_000);
     expect(LOCATE_TIMEOUTS_MS.overall).toBeGreaterThan(LOCATE_TIMEOUTS_MS.native);
   });
@@ -55,6 +59,11 @@ describe("browser geolocation", () => {
       false,
     );
     expect(shouldTryBrowserGeolocation("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(true);
+  });
+
+  it("only tries native location on Mac", () => {
+    expect(shouldTryNativeLocation("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(true);
+    expect(shouldTryNativeLocation("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(false);
   });
 });
 

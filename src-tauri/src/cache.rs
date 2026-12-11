@@ -417,7 +417,7 @@ pub fn bundled_route_cache_dir(app: &AppHandle) -> PathBuf {
     if let Some(path) = resource.filter(|path| path.exists()) {
         return path;
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/route-cache")
+    crate::config::crate_dir().join("resources/route-cache")
 }
 
 pub fn seed_bundled_route_cache(app: &AppHandle, storage_root: &Path) -> Result<usize> {

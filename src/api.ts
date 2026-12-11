@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AmapStatus,
+  LlmStatus,
   AppConfig,
   DailySpotResponse,
   MediaRecord,
@@ -24,6 +26,8 @@ export const api = {
   initializeStorage: (path: string) => invoke<AppConfig>("initialize_storage", { path }),
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
+  checkAmapStatus: () => invoke<AmapStatus>("check_amap_status"),
+  checkLlmStatus: () => invoke<LlmStatus>("check_llm_status"),
   completeOnboarding: (config: AppConfig) =>
     invoke<AppConfig>("complete_onboarding", { config }),
   getRegions: () => invoke<RegionsData>("get_regions"),

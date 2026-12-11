@@ -1,12 +1,26 @@
 use crate::config::{self, ensure_storage_layout};
 use crate::db::Database;
-use crate::models::AppConfig;
+use crate::models::{AmapStatus, AppConfig, LlmStatus};
 use crate::regions::Regions;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, Default)]
+pub struct AmapProbeState {
+    pub generation: u64,
+    pub probed_key: Option<String>,
+    pub status: Option<AmapStatus>,
+}
+
+#[derive(Debug, Default)]
+pub struct LlmProbeState {
+    pub generation: u64,
+    pub probed_fingerprint: Option<String>,
+    pub status: Option<LlmStatus>,
+}
 
 pub struct QaSession {
     pub request_id: String,
@@ -20,6 +34,8 @@ pub struct AppState {
     pub regions: Regions,
     pub route_cache: Mutex<Option<crate::cache::RouteCache>>,
     pub qa_session: Mutex<Option<QaSession>>,
+    pub amap: Mutex<AmapProbeState>,
+    pub llm: Mutex<LlmProbeState>,
 }
 
 impl AppState {
@@ -54,6 +70,8 @@ impl AppState {
             regions,
             route_cache: Mutex::new(route_cache),
             qa_session: Mutex::new(None),
+            amap: Mutex::new(AmapProbeState::default()),
+            llm: Mutex::new(LlmProbeState::default()),
         })
     }
 
@@ -110,6 +128,157 @@ impl AppState {
         Ok(f(&guard))
     }
 
+    pub fn amap_key(&self) -> String {
+        self.config
+            .lock()
+            .unwrap()
+            .amap_key
+            .trim()
+            .to_string()
+    }
+
+    pub fn amap_generation(&self) -> u64 {
+        self.amap.lock().unwrap().generation
+    }
+
+    pub fn invalidate_amap_status(&self) {
+        let mut guard = self.amap.lock().unwrap();
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.probed_key = None;
+        guard.status = None;
+    }
+
+    pub fn cached_amap_status(&self, key: &str) -> Option<AmapStatus> {
+        let guard = self.amap.lock().unwrap();
+        if guard.probed_key.as_deref() == Some(key) {
+            guard.status.clone()
+        } else {
+            None
+        }
+    }
+
+    pub fn commit_amap_status(&self, generation: u64, key: &str, status: AmapStatus) -> bool {
+        let current = self.amap_key();
+        let mut guard = self.amap.lock().unwrap();
+        if guard.generation != generation || current != key {
+            return false;
+        }
+        guard.probed_key = Some(key.to_string());
+        guard.status = Some(status);
+        true
+    }
+
+    pub fn store_amap_status(&self, key: &str, status: AmapStatus) {
+        let mut guard = self.amap.lock().unwrap();
+        guard.probed_key = Some(key.to_string());
+        guard.status = Some(status);
+    }
+
+    pub fn current_amap_status(&self) -> AmapStatus {
+        let key = self.amap_key();
+        if key.is_empty() {
+            return AmapStatus {
+                reachable: false,
+                reason: Some("未填写高德 API Key".into()),
+            };
+        }
+        if let Some(status) = self.cached_amap_status(&key) {
+            return status;
+        }
+        AmapStatus {
+            reachable: false,
+            reason: Some("正在检测高德连通…".into()),
+        }
+    }
+
+    pub fn effective_amap_key(&self) -> String {
+        let key = self.amap_key();
+        if key.is_empty() {
+            return String::new();
+        }
+        match self.cached_amap_status(&key) {
+            Some(status) if status.reachable => key,
+            _ => String::new(),
+        }
+    }
+
+    pub fn is_cache_only(&self) -> bool {
+        self.effective_amap_key().is_empty()
+    }
+
+    pub fn llm_fingerprint(&self) -> String {
+        crate::config::llm_fingerprint(&self.config.lock().unwrap())
+    }
+
+    pub fn llm_generation(&self) -> u64 {
+        self.llm.lock().unwrap().generation
+    }
+
+    pub fn invalidate_llm_status(&self) {
+        let mut guard = self.llm.lock().unwrap();
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.probed_fingerprint = None;
+        guard.status = None;
+    }
+
+    pub fn cached_llm_status(&self, fingerprint: &str) -> Option<LlmStatus> {
+        let guard = self.llm.lock().unwrap();
+        if guard.probed_fingerprint.as_deref() == Some(fingerprint) {
+            guard.status.clone()
+        } else {
+            None
+        }
+    }
+
+    pub fn commit_llm_status(
+        &self,
+        generation: u64,
+        fingerprint: &str,
+        status: LlmStatus,
+    ) -> bool {
+        let current = self.llm_fingerprint();
+        let mut guard = self.llm.lock().unwrap();
+        if guard.generation != generation || current != fingerprint {
+            return false;
+        }
+        guard.probed_fingerprint = Some(fingerprint.to_string());
+        guard.status = Some(status);
+        true
+    }
+
+    pub fn store_llm_status(&self, fingerprint: &str, status: LlmStatus) {
+        let mut guard = self.llm.lock().unwrap();
+        guard.probed_fingerprint = Some(fingerprint.to_string());
+        guard.status = Some(status);
+    }
+
+    pub fn current_llm_status(&self) -> LlmStatus {
+        let (api_key, model) = {
+            let config = self.config.lock().unwrap();
+            (config.llm_api_key.clone(), config.llm_model.clone())
+        };
+        if api_key.trim().is_empty() {
+            return LlmStatus {
+                reachable: false,
+                reason: Some("请先在设置中填写问答 API Key".into()),
+            };
+        }
+        if model.trim().is_empty() {
+            return LlmStatus {
+                reachable: false,
+                reason: Some("请先在设置中填写问答模型".into()),
+            };
+        }
+        let fingerprint = self.llm_fingerprint();
+        if let Some(status) = self.cached_llm_status(&fingerprint) {
+            return status;
+        }
+        LlmStatus {
+            reachable: false,
+            reason: Some("正在检测问答接口…".into()),
+        }
+    }
+
     pub fn update_config(&self, mut config: AppConfig) -> Result<()> {
         let root = config
             .storage_root
@@ -134,6 +303,8 @@ impl AppState {
         *self.route_cache.lock().unwrap() = Some(crate::cache::RouteCache::new(
             root.join("cache").join("routes"),
         ));
+        self.invalidate_amap_status();
+        self.invalidate_llm_status();
         Ok(())
     }
 }

@@ -1,16 +1,10 @@
 import { useState } from "react";
 import { api, providerLabel } from "../api";
-import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
 import { RouteCard } from "../components/RouteCard";
 import { ROUTE_SORT_OPTIONS, type RouteSortType } from "../routeSort";
 import type { NormalizedRoute } from "../types";
 
-interface Props {
-  amapKey?: string;
-}
-
-export function RoutesPage({ amapKey = "" }: Props) {
-  const cacheOnly = !hasAmapKey(amapKey);
+export function RoutesPage() {
   const [keyword, setKeyword] = useState("");
   const [routes, setRoutes] = useState<NormalizedRoute[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -22,12 +16,7 @@ export function RoutesPage({ amapKey = "" }: Props) {
     if (!keyword.trim()) return;
     setLoading(true);
     try {
-      const result = await api.searchRoutes(
-        keyword.trim(),
-        cacheOnly ? false : forceRefresh,
-        undefined,
-        sortType,
-      );
+      const result = await api.searchRoutes(keyword.trim(), forceRefresh, undefined, sortType);
       setRoutes(result.routes);
       setErrors(result.provider_errors);
       setSearched(true);
@@ -38,7 +27,6 @@ export function RoutesPage({ amapKey = "" }: Props) {
 
   return (
     <div className="routes-page">
-      {cacheOnly ? <CacheOnlyHint /> : null}
       <div className="card routes-search" style={{ padding: 16, marginBottom: 16 }}>
         <div className="field" style={{ marginBottom: 0 }}>
           <label>搜索路线（Enter 搜索）</label>
@@ -74,11 +62,9 @@ export function RoutesPage({ amapKey = "" }: Props) {
             <button className="btn btn-primary" onClick={() => search()}>
               搜索
             </button>
-            {!cacheOnly ? (
-              <button className="btn" onClick={() => search(true)}>
-                强制刷新
-              </button>
-            ) : null}
+            <button className="btn" onClick={() => search(true)}>
+              强制刷新
+            </button>
           </div>
         </div>
       </div>
@@ -109,11 +95,7 @@ export function RoutesPage({ amapKey = "" }: Props) {
           ))}
           {!routes.length && (
             <div className="empty-state">
-              {searched
-                ? cacheOnly
-                  ? "没有该关键词的缓存路线"
-                  : "没有匹配的路线"
-                : "输入关键词后按 Enter 搜索"}
+              {searched ? "没有匹配的路线" : "输入关键词后按 Enter 搜索"}
             </div>
           )}
         </div>

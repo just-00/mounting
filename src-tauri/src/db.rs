@@ -186,18 +186,33 @@ impl Database {
         Ok(())
     }
 
-    pub fn has_pois_for_city(&self, city_code: &str) -> Result<bool> {
+    pub fn count_pois_by_city(&self, city_code: &str) -> Result<usize> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM poi WHERE city_code = ?1",
             params![city_code],
             |row| row.get(0),
         )?;
-        Ok(count > 0)
+        Ok(count as usize)
+    }
+
+    pub fn has_pois_for_city(&self, city_code: &str) -> Result<bool> {
+        Ok(self.count_pois_by_city(city_code)? > 0)
     }
 
     pub fn list_cached_city_codes(&self) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare("SELECT DISTINCT city_code FROM poi")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter(|code| !code.is_empty())
+            .collect())
+    }
+
+    pub fn list_cached_district_codes(&self, city_code: &str) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT district_code FROM poi WHERE city_code = ?1")?;
+        let rows = stmt.query_map(params![city_code], |row| row.get::<_, String>(0))?;
         Ok(rows
             .filter_map(|r| r.ok())
             .filter(|code| !code.is_empty())

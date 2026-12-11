@@ -6,6 +6,9 @@ authors = ["you"]
 edition = "2021"
 default-run = "mounting"
 
+[profile.release]
+strip = true
+
 [lib]
 name = "mounting_lib"
 crate-type = ["rlib"]

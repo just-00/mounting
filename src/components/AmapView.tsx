@@ -31,13 +31,44 @@ interface Props {
   onViewChange?: (bounds: MapViewBounds, center: [number, number], zoom: number) => void;
 }
 
-function poisForMap(pois: PoiRecord[], selectedPoiId?: string | null) {
+const MAP_MARKER_LIMIT = 80;
+
+function poiInBounds(poi: PoiRecord, map: any) {
+  const bounds = map?.getBounds?.();
+  if (!bounds) return true;
+  const sw = bounds.getSouthWest?.();
+  const ne = bounds.getNorthEast?.();
+  if (!sw || !ne) return true;
+  const minLng = Number(sw.lng);
+  const minLat = Number(sw.lat);
+  const maxLng = Number(ne.lng);
+  const maxLat = Number(ne.lat);
+  return (
+    poi.longitude >= minLng &&
+    poi.longitude <= maxLng &&
+    poi.latitude >= minLat &&
+    poi.latitude <= maxLat
+  );
+}
+
+function poisForMap(pois: PoiRecord[], selectedPoiId: string | null | undefined, map?: any) {
   const mapped = validPois(pois);
-  if (selectedPoiId && !mapped.some((poi) => poi.poi_id === selectedPoiId)) {
-    const selected = validPois(pois).find((poi) => poi.poi_id === selectedPoiId);
-    if (selected) return [selected, ...mapped];
+  const selected = selectedPoiId
+    ? mapped.find((poi) => poi.poi_id === selectedPoiId) ??
+      validPois(pois).find((poi) => poi.poi_id === selectedPoiId)
+    : undefined;
+  let list = mapped;
+  if (map) {
+    const inView = list.filter((poi) => poiInBounds(poi, map));
+    if (inView.length) list = inView;
   }
-  return mapped;
+  if (list.length > MAP_MARKER_LIMIT) {
+    list = list.slice(0, MAP_MARKER_LIMIT);
+  }
+  if (selected && !list.some((poi) => poi.poi_id === selected.poi_id)) {
+    list = [selected, ...list.slice(0, MAP_MARKER_LIMIT - 1)];
+  }
+  return list;
 }
 
 function escapeHtml(text: string) {
@@ -134,6 +165,7 @@ export function AmapView({
   }>({ center, zoom, selectedPoiId: undefined, recenterToken: 0 });
   const ignoringViewRef = useRef(false);
   const markerKeyRef = useRef("");
+  const updateMarkersRef = useRef<() => void>(() => {});
   const [mapReady, setMapReady] = useState(false);
 
   useEffect(() => {
@@ -152,29 +184,36 @@ export function AmapView({
     onViewChangeRef.current = onViewChange;
   }, [onViewChange]);
 
+  const centerRef = useRef(center);
+  const zoomRef = useRef(zoom);
+  centerRef.current = center;
+  zoomRef.current = zoom;
+
   const applyCamera = useCallback(
     (nextZoom: number, nextCenter: [number, number]) => {
       const map = mapRef.current;
       if (!map) return;
       ignoringViewRef.current = true;
-      safeMapCall(() => map.setZoomAndCenter(nextZoom, nextCenter));
+      safeMapCall(() => map.setZoomAndCenter(nextZoom, nextCenter, true));
       window.setTimeout(() => {
         ignoringViewRef.current = false;
-      }, 120);
+        updateMarkersRef.current();
+      }, 80);
     },
     [],
   );
 
   const updateMarkers = useCallback(() => {
     const map = mapRef.current;
-    if (!mapReady || !map || !window.AMap) return;
+    if (!mapReady || !map || !window.AMap || ignoringViewRef.current) return;
 
-    const visiblePois = poisForMap(pois, selectedPoiId);
+    const visiblePois = poisForMap(pois, selectedPoiId, map);
     const markerKey = `${selectedPoiId ?? ""}|${visiblePois.map((poi) => poi.poi_id).join(",")}`;
     if (markerKeyRef.current === markerKey) return;
     markerKeyRef.current = markerKey;
     safeMapCall(() => {
       markersRef.current.forEach((marker) => marker.setMap(null));
+      markersRef.current = [];
       markersRef.current = visiblePois.map((poi) => {
         const selected = poi.poi_id === selectedPoiId;
         const kind = getSpotKindOption(classifyPoi(poi));
@@ -197,6 +236,8 @@ export function AmapView({
       });
     });
   }, [mapReady, pois, selectedPoiId]);
+
+  updateMarkersRef.current = updateMarkers;
 
   useEffect(() => {
     updateMarkers();
@@ -233,7 +274,7 @@ export function AmapView({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!mapReady || !map) return;
+    if (!map) return;
 
     const last = lastPropsRef.current;
     const recenterChanged = last.recenterToken !== recenterToken;
@@ -248,7 +289,7 @@ export function AmapView({
       if (!alreadyThere) applyCamera(zoom, center);
     }
     lastPropsRef.current = { center, zoom, selectedPoiId, recenterToken };
-  }, [applyCamera, center, mapReady, recenterToken, selectedPoiId, zoom]);
+  }, [applyCamera, center, recenterToken, selectedPoiId, zoom]);
 
   useEffect(() => {
     if (!amapKey) return;
@@ -267,10 +308,10 @@ export function AmapView({
         await loadAmapScript(amapKey);
         if (cancelled || mapRef.current || !containerHasSize(container) || !window.AMap) return;
         const map = new window.AMap.Map(container, {
-          zoom,
-          center,
+          zoom: zoomRef.current,
+          center: centerRef.current,
           viewMode: "2D",
-          features: ["bg", "road", "building"],
+          features: ["bg", "road"],
           animateEnable: false,
           jogEnable: false,
           pitchEnable: false,
@@ -279,12 +320,21 @@ export function AmapView({
           showIndoorMap: false,
         });
         mapRef.current = map;
-        lastPropsRef.current = { center, zoom, selectedPoiId: undefined, recenterToken: 0 };
+        lastSize = { width: container.clientWidth, height: container.clientHeight };
+        safeMapCall(() => map.resize());
+        lastPropsRef.current = {
+          center: centerRef.current,
+          zoom: zoomRef.current,
+          selectedPoiId: undefined,
+          recenterToken,
+        };
         const markReady = () => {
-          if (!cancelled) setMapReady(true);
+          if (cancelled) return;
+          safeMapCall(() => map.resize());
+          setMapReady(true);
         };
         map.on("complete", markReady);
-        readyTimer = window.setTimeout(markReady, 800);
+        readyTimer = window.setTimeout(markReady, 2200);
       } catch (err) {
         console.error("[AmapView]", err);
       } finally {
@@ -347,6 +397,7 @@ export function AmapView({
       const view = readMapView(map);
       if (!view) return;
       onViewChangeRef.current?.(view.bounds, view.center, view.zoom);
+      updateMarkers();
     };
     map.on("click", onMapClick);
     map.on("moveend", emitView);
@@ -357,7 +408,7 @@ export function AmapView({
       map.off("moveend", emitView);
       map.off("zoomend", emitView);
     };
-  }, [mapReady]);
+  }, [mapReady, updateMarkers]);
 
   if (!amapKey) {
     return (

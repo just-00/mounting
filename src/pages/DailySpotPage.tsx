@@ -14,12 +14,11 @@ function placeLabel(province: string, city: string, district: string) {
 }
 
 interface Props {
-  amapKey?: string;
+  cacheOnly?: boolean;
   onOpenExplore?: (poi: PoiRecord, mode?: "poi" | "place") => void;
 }
 
-export function DailySpotPage({ amapKey = "", onOpenExplore }: Props) {
-  const cacheOnly = !amapKey.trim();
+export function DailySpotPage({ cacheOnly = true, onOpenExplore }: Props) {
   const [data, setData] = useState<DailySpotResponse | null>(null);
   const [prefetchError, setPrefetchError] = useState<string | null>(null);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);

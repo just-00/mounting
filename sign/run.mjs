@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LEGACY_COOKIE_FILE = path.join(__dirname, ".cookies.json");
-const SEARCH_PAGE_URL = "https://www.2bulu.com/track/search.htm";
+const SITE_ORIGIN = "https://www.2bulu.com";
+const HOME_PAGE_URL = `${SITE_ORIGIN}/`;
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
@@ -167,27 +168,41 @@ async function createStealthContext(options = {}) {
   return { context, persistent: true };
 }
 
+function isNotFoundPage(url, title, text) {
+  const hay = `${title}\n${text}`;
+  if (/404|页面不存在|找不到页面|Not Found/i.test(hay)) return true;
+  try {
+    return /404/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 async function readPageState(page) {
   const text = await page.locator("body").innerText().catch(() => "");
   const html = await page.content().catch(() => "");
   const title = await page.title().catch(() => "");
+  const url = page.url();
 
   const safelineBlock =
     html.includes('id="slg-title"') ||
     html.includes("/.safeline/static/favicon.png");
+  const notFound = isNotFoundPage(url, title, text);
+  const blocked =
+    text.includes("当前环境正在被调试") ||
+    text.includes("客户端异常") ||
+    safelineBlock ||
+    notFound;
 
   return {
     text,
     html,
     title,
     debugging: text.includes("当前环境正在被调试"),
-    clientError: text.includes("客户端异常"),
+    clientError: text.includes("客户端异常") || notFound,
     safelineBlock,
-    searchReady:
-      page.url().includes("/track/search") &&
-      !text.includes("当前环境正在被调试") &&
-      !text.includes("客户端异常") &&
-      !safelineBlock,
+    notFound,
+    siteReady: url.includes("2bulu.com") && !blocked,
   };
 }
 
@@ -213,7 +228,7 @@ export async function fetchCookiesViaCdp(port = Number(process.env.CDP_PORT || 9
   const jwtSign = cookies.find((item) => item.name === "sl_jwt_sign");
   if (!jwtSession?.value || !jwtSign?.value) {
     throw new Error(
-      "sl_jwt_session / sl_jwt_sign not found; open https://www.2bulu.com/track/search.htm in the debug Chrome window first"
+      "sl_jwt_session / sl_jwt_sign not found; open https://www.2bulu.com/ in the debug Chrome window first"
     );
   }
 
@@ -224,7 +239,7 @@ export async function fetchCookiesViaCdp(port = Number(process.env.CDP_PORT || 9
 
 export async function fetchCookiesFromBrowser(options = {}) {
   const {
-    url = SEARCH_PAGE_URL,
+    url = HOME_PAGE_URL,
     timeoutMs = 180_000,
     headless = process.env.HEADLESS === "1",
   } = options;
@@ -339,17 +354,17 @@ async function waitForReadySession(context, page, timeoutMs = 180_000) {
     const cookies = await context.cookies("https://www.2bulu.com");
     const { ready: hasJwt } = pickJwtCookies(cookies);
 
-    if (state.searchReady && hasJwt) {
-      log("session ready: search page loaded and jwt cookies present");
+    if (state.siteReady && hasJwt) {
+      log("session ready: 2bulu home loaded and jwt cookies present");
       saveCookies(cookies);
       return cookies;
     }
 
-    if (hasJwt && !state.searchReady && (state.clientError || state.safelineBlock)) {
+    if (hasJwt && !state.siteReady && (state.clientError || state.safelineBlock)) {
       staleJwtTicks += 1;
       if (staleJwtTicks >= 3) {
-        log("stale jwt cookies with challenge page, reloading...");
-        await page.goto(SEARCH_PAGE_URL, {
+        log("stale jwt cookies with challenge/404 page, reloading home...");
+        await page.goto(HOME_PAGE_URL, {
           waitUntil: "domcontentloaded",
           timeout: 60_000,
         });
@@ -360,14 +375,20 @@ async function waitForReadySession(context, page, timeoutMs = 180_000) {
     }
 
     let message = "waiting";
-    if (state.clientError || state.safelineBlock) {
+    if (state.notFound) {
+      message = "got 404, switching to 2bulu home...";
+      await page.goto(HOME_PAGE_URL, {
+        waitUntil: "domcontentloaded",
+        timeout: 60_000,
+      });
+    } else if (state.clientError || state.safelineBlock) {
       message = "safeline challenge in progress, please wait...";
-    } else if (hasJwt && !state.searchReady) {
-      message = "jwt cookies found but search page not ready yet...";
-    } else if (state.searchReady && !hasJwt) {
-      message = "search page ready, waiting for jwt cookies...";
+    } else if (hasJwt && !state.siteReady) {
+      message = "jwt cookies found but 2bulu home not ready yet...";
+    } else if (state.siteReady && !hasJwt) {
+      message = "2bulu home ready, waiting for jwt cookies...";
     } else {
-      message = "loading search page...";
+      message = "loading 2bulu home...";
     }
 
     if (message !== lastLog) {
@@ -398,8 +419,8 @@ export async function searchTrackViaBrowser(params, result, existingContext = nu
   try {
     const page = context.pages()[0] ?? (await context.newPage());
 
-    log("warming up session:", SEARCH_PAGE_URL);
-    await page.goto(SEARCH_PAGE_URL, {
+    log("warming up session:", HOME_PAGE_URL);
+    await page.goto(HOME_PAGE_URL, {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
@@ -772,7 +793,7 @@ export async function fetchTrackPage(url, cookies) {
       Connection: "keep-alive",
       Cookie: cookieHeader,
       Pragma: "no-cache",
-      Referer: SEARCH_PAGE_URL,
+      Referer: HOME_PAGE_URL,
       "Sec-Fetch-Dest": "document",
       "Sec-Fetch-Mode": "navigate",
       "Sec-Fetch-Site": "same-origin",

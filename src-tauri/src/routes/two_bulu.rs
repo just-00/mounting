@@ -137,11 +137,18 @@ pub fn try_seed_cookies(storage_root: &Path) -> Result<()> {
 }
 
 fn dev_cookie_candidates() -> Vec<PathBuf> {
-    let sign_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign");
-    vec![
-        sign_dir.join("cookies.json"),
-        sign_dir.join(".cookies.json"),
-    ]
+    #[cfg(debug_assertions)]
+    {
+        let sign_dir = crate::config::crate_dir().join("../sign");
+        vec![
+            sign_dir.join("cookies.json"),
+            sign_dir.join(".cookies.json"),
+        ]
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        Vec::new()
+    }
 }
 
 pub fn session_status(storage_root: &Path) -> Result<TwoBuluSessionStatus> {
@@ -308,7 +315,7 @@ fn sign_script_path() -> Result<PathBuf> {
         }
     }
 
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sign/run.mjs");
+    let script = crate::config::crate_dir().join("../sign/run.mjs");
     if script.exists() {
         return Ok(script);
     }

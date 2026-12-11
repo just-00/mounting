@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml",
     "test:sign": "node sign/out/test.js",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri.mjs",
+    "pack:win": "node scripts/pack-windows-portable.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

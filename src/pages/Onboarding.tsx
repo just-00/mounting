@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { CacheOnlyHint, hasAmapKey } from "../components/CacheOnlyHint";
+import { CacheOnlyHint, emptyAmapStatus, hasAmapKey } from "../components/CacheOnlyHint";
 import { LocateProvinceButton } from "../components/LocateProvinceButton";
-import type { AppConfig, ProvinceRef } from "../types";
+import type { AmapStatus, AppConfig, ProvinceRef } from "../types";
 
 interface Props {
   onComplete: (config: AppConfig) => void;
@@ -13,16 +13,22 @@ export function Onboarding({ onComplete }: Props) {
   const [storagePath, setStoragePath] = useState<string | null>(null);
   const [defaultStoragePath, setDefaultStoragePath] = useState<string | null>(null);
   const [amapKey, setAmapKey] = useState("");
+  const [amapStatus, setAmapStatus] = useState<AmapStatus>(emptyAmapStatus);
+  const [amapChecking, setAmapChecking] = useState(false);
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
-  const [selectedProvinces, setSelectedProvinces] = useState<string[]>([]);
+  const [selectedProvinces, setSelectedProvinces] = useState<string[]>([
+    "上海市",
+    "江苏省",
+    "浙江省",
+  ]);
   const [error, setError] = useState("");
   const [locateHint, setLocateHint] = useState("");
 
   useEffect(() => {
     if (step !== 3) return;
-    const load = hasAmapKey(amapKey) ? api.getRegions() : api.getCachedRegions();
+    const load = amapStatus.reachable ? api.getRegions() : api.getCachedRegions();
     load.then((data) => setRegions(data.provinces)).catch(console.error);
-  }, [amapKey, step]);
+  }, [amapStatus.reachable, step]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,8 +155,26 @@ export function Onboarding({ onComplete }: Props) {
             <button className="btn" onClick={() => setStep(1)}>
               上一步
             </button>
-            <button className="btn btn-primary" onClick={() => setStep(3)}>
-              下一步
+            <button
+              className="btn btn-primary"
+              onClick={async () => {
+                try {
+                  setError("");
+                  const config = await api.getConfig();
+                  await api.saveConfig({ ...config, amap_key: amapKey });
+                  setAmapChecking(true);
+                  const status = await api.checkAmapStatus();
+                  setAmapStatus(status);
+                  setStep(3);
+                } catch (e) {
+                  setError(String(e));
+                } finally {
+                  setAmapChecking(false);
+                }
+              }}
+              disabled={amapChecking}
+            >
+              {amapChecking ? "正在检测高德连通…" : "下一步"}
             </button>
           </div>
         </>
@@ -165,6 +189,7 @@ export function Onboarding({ onComplete }: Props) {
           <div className="region-toolbar">
             <LocateProvinceButton
               amapKey={amapKey}
+              unavailableMessage={hasAmapKey(amapKey) ? undefined : "请先填写高德 API Key"}
               onLocated={(province) => {
                 setError("");
                 setLocateHint(`已定位并选择${province}`);
@@ -179,6 +204,7 @@ export function Onboarding({ onComplete }: Props) {
             />
           </div>
           {locateHint && <p className="muted">{locateHint}</p>}
+          {!amapStatus.reachable ? <CacheOnlyHint compact status={amapStatus} /> : null}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {regions.map((p) => (
               <label key={p.code} className="tag">
@@ -207,9 +233,9 @@ export function Onboarding({ onComplete }: Props) {
         <>
           <h3>步骤 4 / 4 · 完成</h3>
           <p className="muted">
-            {hasAmapKey(amapKey)
+            {amapStatus.reachable
               ? "进入应用后，将后台开始预拉 POI，并展示每日一景点。"
-              : "进入应用后将浏览已缓存的景点和路线。填写高德 Key 后可在线拉取全部省市。"}
+              : "进入应用后将浏览已缓存的景点和路线。填写可用的高德 Key 后可在线拉取全部省市。"}
           </p>
           <div className="step-actions">
             <button className="btn" onClick={() => setStep(3)}>

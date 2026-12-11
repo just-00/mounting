@@ -1,18 +1,26 @@
-use crate::models::{NormalizedRoute, PoiRecord};
+use crate::models::{LlmStatus, NormalizedRoute, PoiRecord};
 use crate::poi;
 use crate::regions::Regions;
 use crate::routes;
 use crate::state::AppState;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
 const LLM_ATTEMPT_TIMEOUT_SECS: u64 = 18;
 const LLM_TOTAL_DEADLINE_SECS: u64 = 40;
 const LLM_RATE_LIMIT_RETRY_DELAYS_MS: &[u64] = &[2_000, 4_000, 8_000];
+const LLM_PROBE_TIMEOUT_SECS: u64 = 5;
+const LLM_PROBE_RATE_LIMIT_RETRY_DELAY_MS: u64 = 400;
+const LLM_STATUS_EVENT: &str = "llm-status";
 const MAX_CANDIDATES: usize = 6;
+
+type LlmProbeSlot = Arc<tokio::sync::Mutex<Option<LlmStatus>>>;
+static LLM_PROBE_FLIGHT: LazyLock<Mutex<HashMap<String, LlmProbeSlot>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const MAX_PUSHED: usize = 4;
 const MAX_CANDIDATE_NETWORK: usize = 3;
 
@@ -148,7 +156,11 @@ pub async fn llm_chat(
             std::time::Duration::from_secs(LLM_TOTAL_DEADLINE_SECS),
             work,
         ) => match result {
-            Ok(inner) => inner,
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(err)) => {
+                mark_llm_session_dead(&state.app, &err);
+                Err(err)
+            }
             Err(_) => Err("模型响应超时，请稍后再问".into()),
         }
     }
@@ -178,7 +190,7 @@ async fn run_llm_chat(
         if cancel.is_cancelled() {
             return Err("问答已取消".into());
         }
-        match post_chat(&client, &url, &api_key, &body).await {
+        match post_chat(&client, &url, &api_key, &body, false).await {
             Ok(content) => return Ok(LlmChatResponse { content }),
             Err(err) => {
                 last_err = err.clone();
@@ -269,6 +281,7 @@ async fn post_chat(
     url: &str,
     api_key: &str,
     body: &serde_json::Value,
+    allow_empty: bool,
 ) -> Result<String, String> {
     let response = client
         .post(url)
@@ -326,9 +339,176 @@ async fn post_chat(
         })
         .unwrap_or_default();
     if content.trim().is_empty() {
+        if allow_empty {
+            return Ok(String::new());
+        }
         return Err("empty".into());
     }
     Ok(content)
+}
+
+pub fn llm_status_for_credentials(api_key: &str, model: &str) -> Option<LlmStatus> {
+    if sanitize_api_key(api_key).is_empty() {
+        return Some(LlmStatus {
+            reachable: false,
+            reason: Some("请先在设置中填写问答 API Key".into()),
+        });
+    }
+    if model.trim().is_empty() {
+        return Some(LlmStatus {
+            reachable: false,
+            reason: Some("请先在设置中填写问答模型".into()),
+        });
+    }
+    None
+}
+
+pub fn llm_status_from_probe_result(result: Result<(), String>) -> LlmStatus {
+    match result {
+        Ok(()) => LlmStatus {
+            reachable: true,
+            reason: None,
+        },
+        Err(err) => LlmStatus {
+            reachable: false,
+            reason: Some(user_facing_llm_error(&err)),
+        },
+    }
+}
+
+fn is_llm_session_dead(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    err.contains("401")
+        || err.contains("1002")
+        || lower.contains("invalid api")
+        || lower.contains("api key")
+        || err.contains("鉴权")
+        || err.contains("密钥")
+        || err.contains("拒绝了")
+        || err.contains("1113")
+        || err.contains("余额")
+        || err.contains("资源包")
+}
+
+async fn probe_llm(api_key: &str, model: &str, base_url: &str) -> LlmStatus {
+    if let Some(status) = llm_status_for_credentials(api_key, model) {
+        return status;
+    }
+    let url = match resolve_chat_completions_url(base_url, model) {
+        Ok(url) => url,
+        Err(err) => {
+            return LlmStatus {
+                reachable: false,
+                reason: Some(err),
+            };
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(LLM_PROBE_TIMEOUT_SECS))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => return llm_status_from_probe_result(Err(format!("network:{err}"))),
+    };
+    let mut body = serde_json::json!({
+        "model": model.trim(),
+        "messages": [{ "role": "user", "content": "ping" }],
+        "max_tokens": 1,
+    });
+    if url.contains("bigmodel.cn") {
+        body["thinking"] = serde_json::json!({ "type": "disabled" });
+    }
+    let mut last_err = "模型调用失败".to_string();
+    for attempt in 0..=1 {
+        match post_chat(&client, &url, api_key, &body, true).await {
+            Ok(_) => return llm_status_from_probe_result(Ok(())),
+            Err(err) => {
+                last_err = err;
+                if attempt == 0 && is_rate_limit_error(&last_err) {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        LLM_PROBE_RATE_LIMIT_RETRY_DELAY_MS,
+                    ))
+                    .await;
+                    continue;
+                }
+                return llm_status_from_probe_result(Err(last_err));
+            }
+        }
+    }
+    llm_status_from_probe_result(Err(last_err))
+}
+
+fn llm_probe_fingerprint(api_key: &str, model: &str, base_url: &str) -> String {
+    format!("{}|{}|{}", api_key.trim(), model.trim(), base_url.trim())
+}
+
+async fn probe_llm_singleflight(api_key: String, model: String, base_url: String) -> LlmStatus {
+    let fingerprint = llm_probe_fingerprint(&api_key, &model, &base_url);
+    let slot = {
+        let mut map = LLM_PROBE_FLIGHT.lock().unwrap();
+        map.entry(fingerprint.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None)))
+            .clone()
+    };
+    let mut guard = slot.lock().await;
+    if let Some(existing) = guard.as_ref() {
+        return existing.clone();
+    }
+    let status = probe_llm(&api_key, &model, &base_url).await;
+    *guard = Some(status.clone());
+    drop(guard);
+    LLM_PROBE_FLIGHT.lock().unwrap().remove(&fingerprint);
+    status
+}
+
+pub async fn ensure_llm_status(app: &AppHandle) -> Result<LlmStatus, String> {
+    loop {
+        let state = app.state::<AppState>();
+        let (api_key, model, base_url) = state
+            .with_config(|c| {
+                (
+                    c.llm_api_key.clone(),
+                    c.llm_model.clone(),
+                    c.llm_base_url.clone(),
+                )
+            })
+            .map_err(|e| e.to_string())?;
+        let fingerprint = state.llm_fingerprint();
+        if let Some(status) = llm_status_for_credentials(&api_key, &model) {
+            state.store_llm_status(&fingerprint, status.clone());
+            let _ = app.emit(LLM_STATUS_EVENT, &status);
+            return Ok(status);
+        }
+        if let Some(cached) = state.cached_llm_status(&fingerprint) {
+            return Ok(cached);
+        }
+        let generation = state.llm_generation();
+        let status = probe_llm_singleflight(api_key, model, base_url).await;
+        if !state.commit_llm_status(generation, &fingerprint, status.clone()) {
+            continue;
+        }
+        let _ = app.emit(LLM_STATUS_EVENT, &status);
+        return Ok(status);
+    }
+}
+
+pub fn mark_llm_session_dead(app: &AppHandle, message: &str) {
+    if !is_llm_session_dead(message) {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let fingerprint = state.llm_fingerprint();
+    if fingerprint.starts_with('|') {
+        return;
+    }
+    if let Some(existing) = state.cached_llm_status(&fingerprint) {
+        if !existing.reachable {
+            return;
+        }
+    }
+    let status = llm_status_from_probe_result(Err(message.to_string()));
+    state.store_llm_status(&fingerprint, status.clone());
+    let _ = app.emit(LLM_STATUS_EVENT, &status);
 }
 
 fn json_code(value: &Option<serde_json::Value>) -> String {
@@ -567,17 +747,21 @@ async fn resolve_spot(
         return Ok(None);
     }
 
+    if state.is_cache_only() {
+        return Ok(None);
+    }
     if *network_used >= MAX_CANDIDATE_NETWORK {
         return Ok(None);
     }
     *network_used += 1;
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
+    let amap_key = state.effective_amap_key();
     let fetched =
         poi::search_keyword_pois(&amap_key, &city_code, &city_name, &province_name, query)
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|err| {
+                poi::mark_amap_session_dead(app, &err.to_string());
+                Vec::new()
+            });
     let Some(best) = pick_best_poi(&fetched, query) else {
         return Ok(None);
     };
@@ -656,12 +840,6 @@ async fn search_one_route(
             .map_err(|e| e.to_string())?;
         list
     } else {
-        let cache_only = state
-            .with_config(|c| c.amap_key.trim().is_empty())
-            .unwrap_or(true);
-        if cache_only {
-            return Ok(None);
-        }
         if !ignore_network_cap && *network_used >= MAX_CANDIDATE_NETWORK {
             return Ok(None);
         }
@@ -1026,6 +1204,38 @@ mod tests {
         assert_eq!(sanitize_api_key("Bearer abc.def"), "abc.def");
         assert_eq!(sanitize_api_key("\"abc.def\""), "abc.def");
         assert_eq!(sanitize_api_key("abc.\ndef"), "abc.def");
+    }
+
+    #[test]
+    fn llm_probe_classifies_without_network() {
+        let missing_key = llm_status_for_credentials("", "deepseek-chat").unwrap();
+        assert!(!missing_key.reachable);
+        assert!(missing_key.reason.unwrap().contains("API Key"));
+
+        let missing_model = llm_status_for_credentials("sk-test", "").unwrap();
+        assert!(!missing_model.reachable);
+        assert!(missing_model.reason.unwrap().contains("模型"));
+
+        let ok = llm_status_from_probe_result(Ok(()));
+        assert!(ok.reachable);
+        assert!(ok.reason.is_none());
+
+        let unauthorized = llm_status_from_probe_result(Err("401:invalid api key".into()));
+        assert!(!unauthorized.reachable);
+        assert!(unauthorized.reason.unwrap().contains("API Key"));
+
+        let balance = llm_status_from_probe_result(Err("1113:余额不足".into()));
+        assert!(!balance.reachable);
+        assert!(balance.reason.unwrap().contains("余额"));
+
+        let timeout = llm_status_from_probe_result(Err("timeout".into()));
+        assert!(!timeout.reachable);
+        assert!(timeout.reason.unwrap().contains("超时"));
+
+        assert!(is_llm_session_dead("当前接口拒绝了 API Key。请确认 Key"));
+        assert!(is_llm_session_dead("模型账号余额不足，或当前模型需要付费"));
+        assert!(!is_llm_session_dead("模型接口限流，请稍后再问"));
+        assert!(!is_llm_session_dead("模型响应超时，请稍后再问"));
     }
 
     #[test]

@@ -8,10 +8,21 @@ pub struct TabConfig {
     pub order: i32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RecommendationConfig {
     pub provinces: Vec<String>,
     pub cities: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl Default for RecommendationConfig {
+    fn default() -> Self {
+        let provinces: Vec<String> = vec!["上海市".into(), "江苏省".into(), "浙江省".into()];
+        let mut cities = std::collections::HashMap::new();
+        for name in &provinces {
+            cities.insert(name.clone(), vec!["全部".into()]);
+        }
+        Self { provinces, cities }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +88,20 @@ pub struct ProvinceRef {
 pub struct RegionsData {
     pub version: String,
     pub provinces: Vec<ProvinceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AmapStatus {
+    pub reachable: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmStatus {
+    pub reachable: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

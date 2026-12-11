@@ -5,7 +5,7 @@ use crate::routes::two_bulu::TwoBuluProvider;
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 
-const CACHE_ONLY_SEARCH_HINT: &str = "未配置高德 API Key，仅显示已缓存路线";
+const CACHE_ONLY_SEARCH_HINT: &str = "当前仅显示已缓存路线";
 const CACHE_ONLY_DETAIL_HINT: &str = "当前仅可查看已缓存的路线详情";
 
 pub async fn search_all(

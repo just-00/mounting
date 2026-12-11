@@ -1,7 +1,6 @@
 use crate::models::{ProvinceRef, RegionsData};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 pub struct Regions {
@@ -15,7 +14,7 @@ impl Regions {
             .resource_dir()
             .ok()
             .map(|dir| dir.join("resources").join("regions.json"));
-        let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/regions.json");
+        let dev_path = crate::config::crate_dir().join("resources/regions.json");
         let path = resource.filter(|path| path.exists()).unwrap_or(dev_path);
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read regions {:?}", path))?;

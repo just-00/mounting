@@ -10,6 +10,16 @@ export interface RecommendationConfig {
   cities: Record<string, string[]>;
 }
 
+export interface AmapStatus {
+  reachable: boolean;
+  reason: string | null;
+}
+
+export interface LlmStatus {
+  reachable: boolean;
+  reason: string | null;
+}
+
 export interface AppConfig {
   version: number;
   app_name: string;

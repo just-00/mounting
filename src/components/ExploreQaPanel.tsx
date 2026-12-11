@@ -10,8 +10,9 @@ import {
   type ChatTurn,
 } from "../exploreQa/prompt";
 import { parseQaLlmContent } from "../exploreQa/parse";
-import { startRevealText } from "../exploreQa/reveal";
-import type { NormalizedRoute, PoiRecord } from "../types";
+import { nextItemRevealDelay, startRevealText } from "../exploreQa/reveal";
+import type { AmapStatus, LlmStatus, NormalizedRoute, PoiRecord } from "../types";
+import { CacheOnlyHint, LLM_CHECKING_HINT, qaCacheOnlyHint } from "./CacheOnlyHint";
 import { ExplorePoiItem } from "./ExplorePoiItem";
 import { RouteCard } from "./RouteCard";
 
@@ -34,6 +35,7 @@ type UiMessage = {
   role: "user" | "assistant";
   text: string;
   items: PanelItem[];
+  itemRevealCount?: number;
   revealDone?: boolean;
   progress?: string;
   error?: string;
@@ -61,6 +63,8 @@ interface QaDonePayload {
 interface Props {
   hasKey: boolean;
   amapKey: string;
+  amapStatus: AmapStatus;
+  llmStatus: LlmStatus;
   provinceName: string;
   cityName: string;
   cityCode: string;
@@ -74,6 +78,8 @@ interface Props {
 export function ExploreQaPanel({
   hasKey,
   amapKey,
+  amapStatus,
+  llmStatus,
   provinceName,
   cityName,
   cityCode,
@@ -123,6 +129,11 @@ export function ExploreQaPanel({
     log.scrollTop = log.scrollHeight;
   };
 
+  const lastMessage = messages[messages.length - 1];
+  const itemStreamId = lastMessage?.role === "assistant" ? lastMessage.id : "";
+  const itemStreamTarget = lastMessage?.role === "assistant" ? lastMessage.items.length : 0;
+  const itemStreamShown = lastMessage?.role === "assistant" ? lastMessage.itemRevealCount ?? 0 : 0;
+
   useEffect(
     () => () => {
       stopRevealRef.current?.();
@@ -130,6 +141,24 @@ export function ExploreQaPanel({
     },
     [],
   );
+
+  useEffect(() => {
+    if (!itemStreamId || itemStreamShown >= itemStreamTarget) return;
+    const timer = window.setTimeout(() => {
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === itemStreamId
+            ? { ...msg, itemRevealCount: Math.min((msg.itemRevealCount ?? 0) + 1, msg.items.length) }
+            : msg,
+        ),
+      );
+    }, nextItemRevealDelay(itemStreamShown));
+    return () => window.clearTimeout(timer);
+  }, [itemStreamId, itemStreamTarget, itemStreamShown]);
+
+  useEffect(() => {
+    if (itemStreamShown > 0) scrollLogToEnd();
+  }, [itemStreamShown]);
 
   useEffect(() => {
     let cancelled = false;
@@ -211,7 +240,7 @@ export function ExploreQaPanel({
   const ask = async (question: string) => {
     const trimmed = question.trim();
     if (!trimmed || busy) return;
-    if (!hasKey) return;
+    if (!hasKey || !llmStatus.reachable) return;
     const requestId = crypto.randomUUID();
     stopReveal();
     activeRequestIdRef.current = requestId;
@@ -222,7 +251,9 @@ export function ExploreQaPanel({
     const assistantId = `${requestId}-assistant`;
     setMessages((prev) => [
       ...prev.map((msg) =>
-        msg.role === "assistant" && !msg.revealDone ? { ...msg, revealDone: true } : msg,
+        msg.role === "assistant"
+          ? { ...msg, revealDone: true, itemRevealCount: msg.items.length }
+          : msg,
       ),
       userMessage,
       {
@@ -230,6 +261,7 @@ export function ExploreQaPanel({
         role: "assistant",
         text: "",
         items: [],
+        itemRevealCount: 0,
         revealDone: false,
         progress: "正在思考推荐…",
       },
@@ -368,8 +400,22 @@ export function ExploreQaPanel({
     );
   }
 
+  if (!llmStatus.reachable) {
+    const checking = (llmStatus.reason || "").includes("正在检测");
+    return (
+      <div className="explore-qa-panel">
+        <div className={`empty-state${checking ? "" : " is-danger"}`}>
+          {checking ? LLM_CHECKING_HINT : llmStatus.reason || "问答接口暂时不可用"}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="explore-qa-panel">
+      {!amapStatus.reachable ? (
+        <CacheOnlyHint compact status={amapStatus} text={qaCacheOnlyHint(amapStatus)} />
+      ) : null}
       <div className="explore-qa-log" ref={listRef}>
         {!messages.length && (
           <div className="explore-qa-empty">
@@ -387,7 +433,10 @@ export function ExploreQaPanel({
           <div key={message.id} className={`explore-qa-bubble explore-qa-${message.role}`}>
             {message.text ? <p>{message.text}</p> : null}
             {message.progress ? <p className="muted">{message.progress}</p> : null}
-            {(message.role !== "assistant" || message.revealDone ? message.items : []).map((item, index) =>
+            {(message.role === "assistant"
+              ? message.items.slice(0, message.itemRevealCount ?? 0)
+              : message.items
+            ).map((item, index) =>
               item.kind === "spot" ? (
                 <div key={`${item.poi.poi_id}-${index}`} className="explore-qa-card">
                   {item.reason ? <div className="muted">{item.reason}</div> : null}

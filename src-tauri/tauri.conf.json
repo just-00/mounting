@@ -22,7 +22,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' https://restapi.amap.com https://webapi.amap.com https://*.amap.com https://www.2bulu.com https://*.2bulu.com ipc: http://ipc.localhost http://asset.localhost; img-src 'self' data: https: http: blob: asset: http://asset.localhost https://asset.localhost; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com https://*.amap.com; style-src 'self' 'unsafe-inline' https://*.amap.com",
+      "csp": "default-src 'self'; connect-src 'self' blob: https://restapi.amap.com https://webapi.amap.com https://vdata.amap.com https://*.amap.com https://*.autonavi.com https://*.is.autonavi.com https://www.2bulu.com https://*.2bulu.com ipc: http://ipc.localhost https://ipc.localhost http://asset.localhost https://asset.localhost; img-src 'self' data: https: http: blob: asset: http://asset.localhost https://asset.localhost; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://webapi.amap.com https://*.amap.com; style-src 'self' 'unsafe-inline' blob: https://*.amap.com https://*.autonavi.com; font-src 'self' data: blob: https://*.amap.com https://*.autonavi.com https://*.is.autonavi.com https://*.alicdn.com; worker-src 'self' blob:; child-src 'self' blob:; media-src 'self' blob: https: http: asset:",
+      "dangerousDisableAssetCspModification": ["style-src", "script-src"],
       "assetProtocol": {
         "enable": true,
         "scope": ["**"]

@@ -2,7 +2,7 @@ use crate::daily::{
     daily_candidate_count, daily_candidate_pool_enough, resolve_city_codes,
     try_lock_after_poi_fetch,
 };
-use crate::models::{DistrictRef, PoiRecord, ResolvedLocation};
+use crate::models::{AmapStatus, DistrictRef, PoiRecord, ResolvedLocation};
 use crate::regions::Regions;
 use anyhow::Result;
 use reqwest::Client;
@@ -28,6 +28,7 @@ static DISTRICT_FLIGHT: FlightMap<Vec<DistrictRef>> = LazyLock::new(|| Mutex::ne
 static STREET_FLIGHT: FlightMap<Vec<DistrictRef>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static CENTER_FLIGHT: FlightMap<[f64; 2]> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static REGEO_FLIGHT: FlightMap<String> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static AMAP_PROBE_FLIGHT: FlightMap<AmapStatus> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static REGEO_CACHE: LazyLock<Mutex<RegeoCache>> = LazyLock::new(|| {
     Mutex::new(RegeoCache {
         entries: HashMap::new(),
@@ -346,6 +347,9 @@ const MAX_CONCURRENT_POI_REQUESTS: usize = 1;
 const MAX_PAGES_PER_KEYWORD: u32 = 3;
 const AROUND_RADIUS_METERS: u32 = 15_000;
 const AMAP_QPS_RETRY_ATTEMPTS: u32 = 5;
+const AMAP_PROBE_TIMEOUT_SECS: u64 = 5;
+const AMAP_PROBE_QPS_ATTEMPTS: u32 = 2;
+pub const AMAP_STATUS_EVENT: &str = "amap-status";
 const KEYWORD_INCOMPLETE_RETRIES: u32 = 3;
 const KEYWORD_RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
 const CITY_SWEEP_RETRY_DELAY_MS: u64 = 5_000;
@@ -938,7 +942,7 @@ pub fn spawn_city_poi_fetch_with(
         let result: Result<usize> = async {
             let state = app.state::<crate::state::AppState>();
             let root = state.storage_root()?;
-            let amap_key = state.with_config(|c| c.amap_key.clone())?;
+            let amap_key = state.effective_amap_key();
             if amap_key.is_empty() {
                 anyhow::bail!("高德 API Key 未配置，请在设置中填写");
             }
@@ -1399,6 +1403,7 @@ pub fn spawn_city_poi_fetch_with(
             let message = err.to_string();
             eprintln!("[poi] city failed code={city_code}: {err:#}");
             set_prefetch_error(message.clone());
+            mark_amap_session_dead(&app, &message);
             let _ = app.emit(
                 "poi-city-error",
                 serde_json::json!({ "cityCode": city_code, "error": message }),
@@ -1630,7 +1635,7 @@ fn collect_county_districts_into(
 ) {
     for item in items {
         if is_county_level(&item.level, &item.name)
-            && item.adcode != city_code
+            && usable_district_adcode(city_code, &item.adcode, &item.name)
             && !result.iter().any(|d| d.code == item.adcode)
         {
             if let Some(center) = parse_center(&item.center) {
@@ -1670,6 +1675,28 @@ fn collect_streets_into(items: &[AmapDistrict], result: &mut Vec<DistrictRef>) {
 
 fn is_street_level(level: &str) -> bool {
     level == "street"
+}
+
+fn usable_district_adcode(city_code: &str, adcode: &str, name: &str) -> bool {
+    let adcode = adcode.trim();
+    let name = name.trim();
+    if adcode.is_empty() || name.is_empty() || name == "市辖区" {
+        return false;
+    }
+    if adcode == city_code || adcode == amap_search_adcode(city_code) {
+        return false;
+    }
+    if adcode.ends_with("0000") {
+        return false;
+    }
+    true
+}
+
+fn sanitize_city_districts(list: &[DistrictRef], city_code: &str) -> Vec<DistrictRef> {
+    list.iter()
+        .filter(|district| usable_district_adcode(city_code, &district.code, &district.name))
+        .cloned()
+        .collect()
 }
 
 fn is_county_level(level: &str, name: &str) -> bool {
@@ -2403,7 +2430,7 @@ pub fn bundled_poi_cache_dir(app: &AppHandle) -> std::path::PathBuf {
     if let Some(path) = resource.filter(|path| path.exists()) {
         return path;
     }
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/poi-cache")
+    crate::config::crate_dir().join("resources/poi-cache")
 }
 
 pub fn seed_bundled_poi_cache(
@@ -2425,7 +2452,12 @@ pub fn seed_bundled_poi_cache(
                 continue;
             };
             let target = dest.join(name);
-            if target.exists() {
+            let name = name.to_string_lossy();
+            let replace_bad_districts = name
+                .strip_suffix(".districts.json")
+                .map(|code| target.exists() && read_city_districts_cache(storage_root, code).is_none())
+                .unwrap_or(false);
+            if target.exists() && !replace_bad_districts {
                 continue;
             }
             std::fs::copy(&path, &target)?;
@@ -2522,6 +2554,30 @@ pub fn write_city_center_cache(
 
 pub fn read_city_districts_cache(storage_root: &Path, city_code: &str) -> Option<Vec<DistrictRef>> {
     let text = std::fs::read_to_string(city_districts_cache_path(storage_root, city_code)).ok()?;
+    let list: Vec<DistrictRef> = serde_json::from_str(&text).ok()?;
+    let clean = sanitize_city_districts(&list, city_code);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+pub fn bundled_city_districts(app: &AppHandle, city_code: &str) -> Option<Vec<DistrictRef>> {
+    let path = bundled_poi_cache_dir(app).join(format!("{city_code}.districts.json"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let list: Vec<DistrictRef> = serde_json::from_str(&text).ok()?;
+    let clean = sanitize_city_districts(&list, city_code);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+pub fn bundled_district_streets(app: &AppHandle, district_code: &str) -> Option<Vec<DistrictRef>> {
+    let path = bundled_poi_cache_dir(app).join(format!("{district_code}.streets.json"));
+    let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -2575,9 +2631,9 @@ pub fn needs_poi_prefetch(app: &AppHandle) -> Result<bool> {
         return Ok(false);
     }
 
-    let amap_key = state.with_config(|c| c.amap_key.clone())?;
+    let amap_key = state.effective_amap_key();
     if amap_key.trim().is_empty() {
-        log_poi("skip", "prefetch skip (amap key empty)");
+        log_poi("skip", "prefetch skip (amap key empty or unreachable)");
         return Ok(false);
     }
 
@@ -2642,10 +2698,9 @@ fn clear_prefetch_error() {
 pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
     let amap_key = app
         .state::<crate::state::AppState>()
-        .with_config(|c| c.amap_key.clone())
-        .unwrap_or_default();
+        .effective_amap_key();
     if amap_key.trim().is_empty() {
-        log_poi("skip", "prefetch skipped (amap key empty)");
+        log_poi("skip", "prefetch skipped (amap key empty or unreachable)");
         return;
     }
     if daily_prefetch_has_enough(&app) {
@@ -2736,6 +2791,179 @@ pub fn spawn_prefetch(app: tauri::AppHandle, city_codes: Vec<String>) {
         }
         let _ = app.emit("poi-prefetch-done", ());
     });
+}
+
+pub fn empty_amap_status() -> AmapStatus {
+    AmapStatus {
+        reachable: false,
+        reason: Some("未填写高德 API Key".into()),
+    }
+}
+
+pub fn amap_status_from_probe_body(body: &str) -> AmapStatus {
+    let resp: AmapPlaceResponse = match serde_json::from_str(body) {
+        Ok(resp) => resp,
+        Err(_) => {
+            return AmapStatus {
+                reachable: false,
+                reason: Some("高德返回无法解析".into()),
+            };
+        }
+    };
+    if resp.status == "1" {
+        return AmapStatus {
+            reachable: true,
+            reason: None,
+        };
+    }
+    let info = resp.info.unwrap_or_default();
+    AmapStatus {
+        reachable: false,
+        reason: Some(amap_error_reason(&info)),
+    }
+}
+
+pub fn amap_status_from_network_error(message: &str) -> AmapStatus {
+    let raw = message.trim();
+    let reason = if raw.contains("超时") {
+        "高德请求失败: 请求超时"
+    } else if raw.is_empty() {
+        "高德请求失败: 网络错误"
+    } else if raw.starts_with("高德请求失败") {
+        raw
+    } else {
+        return AmapStatus {
+            reachable: false,
+            reason: Some(format!("高德请求失败: {raw}")),
+        };
+    };
+    AmapStatus {
+        reachable: false,
+        reason: Some(reason.into()),
+    }
+}
+
+async fn probe_amap_key(amap_key: &str) -> AmapStatus {
+    let key = amap_key.trim();
+    if key.is_empty() {
+        return empty_amap_status();
+    }
+    let client = match Client::builder()
+        .timeout(std::time::Duration::from_secs(AMAP_PROBE_TIMEOUT_SECS))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => return amap_status_from_network_error(&err.to_string()),
+    };
+    let url = format!(
+        "https://restapi.amap.com/v3/place/text?key={}&keywords={}&city=110000&citylimit=true&offset=1&page=1",
+        urlencoding::encode(key),
+        urlencoding::encode("公园"),
+    );
+    let mut last_status: Option<AmapStatus> = None;
+    for attempt in 1..=AMAP_PROBE_QPS_ATTEMPTS {
+        let body = match amap_get_text(&client, &url, &format!("probe attempt={attempt}")).await {
+            Ok(body) => body,
+            Err(err) => return amap_status_from_network_error(&err.to_string()),
+        };
+        let status = amap_status_from_probe_body(&body);
+        if status.reachable {
+            return status;
+        }
+        let info = status.reason.as_deref().unwrap_or("");
+        if is_amap_qps_limit(info) && attempt < AMAP_PROBE_QPS_ATTEMPTS {
+            last_status = Some(status);
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            continue;
+        }
+        return status;
+    }
+    last_status.unwrap_or_else(|| AmapStatus {
+        reachable: false,
+        reason: Some("高德服务暂不可用".into()),
+    })
+}
+
+async fn probe_amap_key_singleflight(amap_key: &str) -> AmapStatus {
+    let key = amap_key.trim().to_string();
+    if key.is_empty() {
+        return empty_amap_status();
+    }
+    let owned = key.clone();
+    match singleflight(
+        &AMAP_PROBE_FLIGHT,
+        key.clone(),
+        "probe key",
+        || async move { Ok(probe_amap_key(&owned).await) },
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(err) => amap_status_from_network_error(&err.to_string()),
+    }
+}
+
+pub async fn ensure_amap_status(app: &AppHandle) -> Result<AmapStatus> {
+    loop {
+        let state = app.state::<crate::state::AppState>();
+        let key = state.amap_key();
+        if key.is_empty() {
+            let status = empty_amap_status();
+            state.store_amap_status("", status.clone());
+            let _ = app.emit(AMAP_STATUS_EVENT, &status);
+            return Ok(status);
+        }
+        if let Some(cached) = state.cached_amap_status(&key) {
+            return Ok(cached);
+        }
+        let generation = state.amap_generation();
+        let status = probe_amap_key_singleflight(&key).await;
+        if !state.commit_amap_status(generation, &key, status.clone()) {
+            continue;
+        }
+        let _ = app.emit(AMAP_STATUS_EVENT, &status);
+        if status.reachable {
+            let handle = app.clone();
+            if let Err(err) = maybe_start_prefetch(handle) {
+                eprintln!("[poi] prefetch after amap probe failed: {err:#}");
+            }
+        }
+        return Ok(status);
+    }
+}
+
+pub fn mark_amap_session_dead(app: &AppHandle, message: &str) {
+    if !is_unrecoverable_amap_error(message) {
+        return;
+    }
+    let state = app.state::<crate::state::AppState>();
+    let key = state.amap_key();
+    if key.is_empty() {
+        return;
+    }
+    if let Some(existing) = state.cached_amap_status(&key) {
+        if !existing.reachable {
+            return;
+        }
+    }
+    let reason = if let Some((_, info)) = message.split_once('（') {
+        let info = info.trim_end_matches('）');
+        amap_error_reason(info)
+    } else if message.contains("超额") || message.contains("Key 无效") || message.contains("权限") {
+        message
+            .split_once(": ")
+            .map(|(_, rest)| rest.trim().to_string())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or_else(|| message.to_string())
+    } else {
+        amap_error_reason(message)
+    };
+    let status = AmapStatus {
+        reachable: false,
+        reason: Some(reason),
+    };
+    state.store_amap_status(&key, status.clone());
+    let _ = app.emit(AMAP_STATUS_EVENT, &status);
 }
 
 fn describe_amap_error(service: &str, info: &str) -> String {
@@ -3081,6 +3309,39 @@ mod tests {
         assert!(!is_county_level("city", "石家庄市"));
         assert!(!is_county_level("street", "朝阳门街道"));
         assert!(!is_county_level("district", "市辖区"));
+    }
+
+    #[test]
+    fn sanitize_drops_municipality_as_district() {
+        let list = vec![
+            DistrictRef {
+                code: "110000".into(),
+                name: "北京市".into(),
+                center: [116.4, 39.9],
+            },
+            DistrictRef {
+                code: "110100".into(),
+                name: "北京市".into(),
+                center: [116.4, 39.9],
+            },
+            DistrictRef {
+                code: "110105".into(),
+                name: "朝阳区".into(),
+                center: [116.4, 39.9],
+            },
+            DistrictRef {
+                code: "110108".into(),
+                name: "海淀区".into(),
+                center: [116.3, 39.9],
+            },
+        ];
+        let clean = sanitize_city_districts(&list, "110100");
+        assert_eq!(
+            clean.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            vec!["朝阳区", "海淀区"]
+        );
+        assert!(usable_district_adcode("320500", "320583", "昆山市"));
+        assert!(!usable_district_adcode("110100", "110000", "北京市"));
     }
 
     #[test]
@@ -3686,6 +3947,54 @@ mod tests {
     #[test]
     fn amap_error_reason_keeps_unknown_code() {
         assert_eq!(amap_error_reason("SOME_NEW_CODE"), "SOME_NEW_CODE");
+    }
+
+    #[test]
+    fn probe_status_empty_key_is_unreachable() {
+        let status = empty_amap_status();
+        assert!(!status.reachable);
+        assert!(status.reason.unwrap().contains("未填写"));
+    }
+
+    #[test]
+    fn probe_status_ok_body_is_reachable() {
+        let status = amap_status_from_probe_body(
+            r#"{ "status": "1", "info": "OK", "pois": [{ "id": "1", "name": "公园", "location": "116.4,39.9" }] }"#,
+        );
+        assert!(status.reachable);
+        assert!(status.reason.is_none());
+    }
+
+    #[test]
+    fn probe_status_quota_is_unreachable() {
+        let status = amap_status_from_probe_body(
+            r#"{ "status": "0", "info": "DAILY_QUERY_OVER_LIMIT", "infocode": "10003" }"#,
+        );
+        assert!(!status.reachable);
+        assert!(status.reason.unwrap().contains("超额"));
+    }
+
+    #[test]
+    fn probe_status_invalid_key_is_unreachable() {
+        let status = amap_status_from_probe_body(
+            r#"{ "status": "0", "info": "INVALID_USER_KEY", "infocode": "10001" }"#,
+        );
+        assert!(!status.reachable);
+        assert!(status.reason.unwrap().contains("Key 无效"));
+    }
+
+    #[test]
+    fn probe_status_invalid_json_is_unreachable() {
+        let status = amap_status_from_probe_body("not-json");
+        assert!(!status.reachable);
+        assert!(status.reason.unwrap().contains("无法解析"));
+    }
+
+    #[test]
+    fn probe_status_timeout_is_unreachable() {
+        let status = amap_status_from_network_error("高德请求失败: 请求超时");
+        assert!(!status.reachable);
+        assert!(status.reason.unwrap().contains("超时"));
     }
 
     #[test]

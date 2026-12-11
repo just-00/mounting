@@ -23,7 +23,9 @@ import {
 } from "../poiKind";
 import { ROUTE_SORT_OPTIONS, type RouteSortType } from "../routeSort";
 import type {
+  AmapStatus,
   AppConfig,
+  LlmStatus,
   DistrictRef,
   NormalizedRoute,
   PoiRecord,
@@ -33,6 +35,8 @@ import type {
 
 interface Props {
   config: AppConfig;
+  amapStatus: AmapStatus;
+  llmStatus: LlmStatus;
   active?: boolean;
   focusPoi?: { poi: PoiRecord; token: number; mode?: "poi" | "place" } | null;
 }
@@ -189,7 +193,14 @@ function saveLocationConsentGranted() {
 
 function matchDistrictCode(list: DistrictRef[], preferred?: string | null) {
   if (preferred && list.some((item) => item.code === preferred)) return preferred;
-  return "";
+  if (preferred === "") return "";
+  return list[0]?.code ?? "";
+}
+
+function matchStreetName(list: DistrictRef[], preferred?: string | null) {
+  if (preferred && list.some((item) => item.name === preferred)) return preferred;
+  if (preferred === "") return "";
+  return list[0]?.name ?? "";
 }
 
 function fallbackCity(provinces: ProvinceRef[]): RecentCity | null {
@@ -222,12 +233,15 @@ function locationErrorMessage(err: unknown): string {
   return friendlyLocateError(err);
 }
 
-function poiDistrictCode(poi: PoiRecord, districts: DistrictRef[]): string | null {
+function poiDistrictCode(
+  poi: PoiRecord,
+  districts: DistrictRef[],
+  byName: DistrictRef[] = districts,
+): string | null {
   if (!districts.length) return null;
   if (poi.district_code && districts.some((district) => district.code === poi.district_code)) {
     return poi.district_code;
   }
-  const byName = [...districts].sort((a, b) => b.name.length - a.name.length);
   const named = byName.find(
     (d) => poi.address.includes(d.name) || poi.name.includes(d.name),
   );
@@ -248,6 +262,33 @@ function poiDistrictCode(poi: PoiRecord, districts: DistrictRef[]): string | nul
     }
   }
   return best?.code ?? null;
+}
+
+function buildDistrictLookup(pois: PoiRecord[], districts: DistrictRef[]) {
+  const lookup = new Map<string, string>();
+  if (!districts.length) return lookup;
+  const codes = new Set(districts.map((district) => district.code));
+  const byName = [...districts].sort((a, b) => b.name.length - a.name.length);
+  for (const poi of pois) {
+    if (poi.district_code && codes.has(poi.district_code)) {
+      lookup.set(poi.poi_id, poi.district_code);
+      continue;
+    }
+    const code = poiDistrictCode(poi, districts, byName);
+    if (code) lookup.set(poi.poi_id, code);
+  }
+  return lookup;
+}
+
+function buildStreetLookup(pois: PoiRecord[], streets: DistrictRef[]) {
+  const lookup = new Map<string, string>();
+  if (!streets.length) return lookup;
+  const byName = [...streets].sort((a, b) => b.name.length - a.name.length);
+  for (const poi of pois) {
+    const name = poiStreetName(poi, byName);
+    if (name) lookup.set(poi.poi_id, name);
+  }
+  return lookup;
 }
 
 function streetNameHitsPoi(poi: PoiRecord, street: DistrictRef): boolean {
@@ -284,8 +325,16 @@ function poisCentroid(pois: PoiRecord[]): [number, number] | null {
   return [lngs[mid], lats[mid]];
 }
 
-export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
-  const cacheOnly = !hasAmapKey(config.amap_key);
+export function ExplorePage({
+  config,
+  amapStatus,
+  llmStatus,
+  active = true,
+  focusPoi = null,
+}: Props) {
+  const cacheOnly = !amapStatus.reachable;
+  const amapKey = config.amap_key.trim();
+  const mapEnabled = hasAmapKey(amapKey);
   const [regions, setRegions] = useState<ProvinceRef[]>([]);
   const [provinceName, setProvinceName] = useState("");
   const [cityCode, setCityCode] = useState("");
@@ -313,6 +362,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   const [showConsentDialog, setShowConsentDialog] = useState(false);
   const [sessionDenied, setSessionDenied] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [regionSwitching, setRegionSwitching] = useState(false);
   const [awaitingLocatedRegion, setAwaitingLocatedRegion] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [panelTab, setPanelTab] = useState<"list" | "qa">("list");
@@ -344,6 +394,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   const locateRequestRef = useRef(0);
   const districtLoadGenRef = useRef(0);
   const poiCacheRef = useRef(new Map<string, PoiRecord[]>());
+  const districtCacheRef = useRef(new Map<string, DistrictRef[]>());
+  const streetCacheRef = useRef(new Map<string, DistrictRef[]>());
+  const regionSwitchingRef = useRef(false);
   const routesRequestRef = useRef(0);
   const dismissToast = useCallback(() => setToast(null), []);
   const showToast = useCallback((text: string) => setToast({ id: Date.now(), text }), []);
@@ -351,7 +404,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     awaitingLocatedRegionRef.current = value;
     setAwaitingLocatedRegion(value);
   }, []);
-  const poiListHidden = locating || awaitingLocatedRegion;
+  const poiListHidden = awaitingLocatedRegion || regionSwitching;
 
   useEffect(() => {
     cityCodeRef.current = cityCode;
@@ -595,32 +648,41 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     selectedStreet?.name || selectedDistrict?.name || selectedCity?.name || "当前区域";
 
   const cityPois = useMemo(() => {
+    if (poiListHidden) return [];
     if (cityCenterCode !== cityCode) return pois;
     const nearby = pois.filter(
       (poi) =>
         distanceKm(cityCenter[0], cityCenter[1], poi.longitude, poi.latitude) <= CITY_POI_MAX_KM,
     );
     return nearby.length ? nearby : pois;
-  }, [pois, cityCenter, cityCenterCode, cityCode]);
+  }, [cityCenter, cityCenterCode, cityCode, poiListHidden, pois]);
+
+  const districtLookup = useMemo(
+    () => (poiListHidden ? new Map<string, string>() : buildDistrictLookup(cityPois, districts)),
+    [cityPois, districts, poiListHidden],
+  );
+  const districtPois = useMemo(() => {
+    if (poiListHidden) return [];
+    if (!districtCode) return cityPois;
+    return cityPois.filter((poi) => districtLookup.get(poi.poi_id) === districtCode);
+  }, [cityPois, districtCode, districtLookup, poiListHidden]);
+  const streetLookup = useMemo(
+    () => (poiListHidden ? new Map<string, string>() : buildStreetLookup(districtPois, streets)),
+    [districtPois, poiListHidden, streets],
+  );
 
   const regionPois = useMemo(() => {
-    let list = cityPois;
-    if (districtCode) {
-      list = list.filter((poi) => poiDistrictCode(poi, districts) === districtCode);
-    }
-    if (streetName) {
-      const selected = streets.find((street) => street.name === streetName) ?? null;
-      list = list.filter((poi) => {
-        if (poiStreetName(poi, streets) === streetName) return true;
-        if (!selected) return false;
-        return (
-          distanceKm(selected.center[0], selected.center[1], poi.longitude, poi.latitude) <=
-          STREET_NEAR_KM
-        );
-      });
-    }
-    return list;
-  }, [cityPois, districtCode, districts, streetName, streets]);
+    if (!streetName) return districtPois;
+    const selected = streets.find((street) => street.name === streetName) ?? null;
+    return districtPois.filter((poi) => {
+      if (streetLookup.get(poi.poi_id) === streetName) return true;
+      if (!selected) return false;
+      return (
+        distanceKm(selected.center[0], selected.center[1], poi.longitude, poi.latitude) <=
+        STREET_NEAR_KM
+      );
+    });
+  }, [districtPois, streetLookup, streetName, streets]);
 
   const kindCounts = useMemo(() => {
     const counts = new Map<SpotKind, number>();
@@ -679,11 +741,26 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
 
   const mapDisplayPois = useMemo(() => {
     if (poiListHidden) return [];
+    const cameraReady =
+      Boolean(gpsCenter) ||
+      Boolean(selectedStreet) ||
+      Boolean(selectedDistrict) ||
+      cityCenterCode === cityCode;
+    if (!cameraReady) return [];
     if (selectedPoi && !visiblePois.some((poi) => poi.poi_id === selectedPoi.poi_id)) {
       return [selectedPoi, ...visiblePois];
     }
     return visiblePois;
-  }, [poiListHidden, selectedPoi, visiblePois]);
+  }, [
+    cityCenterCode,
+    cityCode,
+    gpsCenter,
+    poiListHidden,
+    selectedDistrict,
+    selectedPoi,
+    selectedStreet,
+    visiblePois,
+  ]);
 
   const center = useMemo<[number, number]>(() => {
     if (selectedPoi) return [selectedPoi.longitude, selectedPoi.latitude];
@@ -699,76 +776,161 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     }
   }, [kindCounts, poiKind]);
 
+  const finishRegionSwitch = useCallback(() => {
+    if (!regionSwitchingRef.current) return;
+    regionSwitchingRef.current = false;
+    setRegionSwitching(false);
+  }, []);
+
+  const beginManualRegionSwitch = useCallback(
+    (nextCityCode: string) => {
+      pendingFocusPoiRef.current = null;
+      selectedFocusIdRef.current = null;
+      pendingDistrictRef.current = null;
+      pendingStreetRef.current = null;
+      setAwaitingRegion(false);
+      setGpsCenter(null);
+      if (nextCityCode !== cityCodeRef.current) {
+        regionSwitchingRef.current = true;
+        setRegionSwitching(true);
+        setPois([]);
+        setMapPois([]);
+        setLoadingPois(true);
+        setPoiKind("all");
+      }
+    },
+    [setAwaitingRegion],
+  );
+
+  const applyCachedCityFilters = useCallback((nextCity: string) => {
+    const cachedDistricts = districtCacheRef.current.get(nextCity);
+    if (!cachedDistricts?.length) {
+      setDistricts([]);
+      setStreets([]);
+      setDistrictCode("");
+      setStreetName("");
+      return;
+    }
+    setDistricts(cachedDistricts);
+    const nextDistrict = matchDistrictCode(cachedDistricts);
+    setDistrictCode(nextDistrict);
+    if (!nextDistrict) {
+      setStreets([]);
+      setStreetName("");
+      return;
+    }
+    const cachedStreets = streetCacheRef.current.get(nextDistrict);
+    if (!cachedStreets) {
+      setStreets([]);
+      setStreetName("");
+      return;
+    }
+    setStreets(cachedStreets);
+    setStreetName(matchStreetName(cachedStreets));
+  }, []);
+
   useEffect(() => {
     const gen = ++districtLoadGenRef.current;
     setPoiKind("all");
-    setDistricts([]);
-    setStreets([]);
     if (pendingDistrictRef.current == null) {
       pendingStreetRef.current = null;
-      setStreetName("");
     }
     if (!cityCode) {
+      setDistricts([]);
+      setStreets([]);
       setDistrictCode("");
+      finishRegionSwitch();
       return;
     }
 
+    const applyDistricts = (list: DistrictRef[]) => {
+      if (gen !== districtLoadGenRef.current) return;
+      setDistricts(list);
+      const pending = pendingDistrictRef.current;
+      pendingDistrictRef.current = null;
+      const nextDistrict = matchDistrictCode(list, pending);
+      setDistrictCode(nextDistrict);
+      if (pending === "") pendingStreetRef.current = "";
+      if (!nextDistrict) {
+        setStreets([]);
+        setStreetName("");
+        finishRegionSwitch();
+        releaseLocatedRegion();
+      }
+    };
+
+    const cached = districtCacheRef.current.get(cityCode);
+    if (cached) {
+      applyDistricts(cached);
+      return;
+    }
+
+    setDistricts([]);
+    setStreets([]);
     let cancelled = false;
     api
       .getCityDistricts(cityCode)
       .then((list) => {
         if (cancelled) return;
-        setDistricts(list);
-        if (gen !== districtLoadGenRef.current) return;
-        const pending = pendingDistrictRef.current;
-        pendingDistrictRef.current = null;
-        setDistrictCode(matchDistrictCode(list, pending));
+        districtCacheRef.current.set(cityCode, list);
+        applyDistricts(list);
       })
       .catch((err) => {
         console.error(err);
+        finishRegionSwitch();
         releaseLocatedRegion();
       });
 
     return () => {
       cancelled = true;
     };
-  }, [cityCode, releaseLocatedRegion]);
+  }, [cityCode, finishRegionSwitch, releaseLocatedRegion]);
 
   useEffect(() => {
-    setStreets([]);
-    if (pendingStreetRef.current == null) {
-      setStreetName("");
-    }
     if (!districtCode) {
       pendingStreetRef.current = null;
+      setStreets([]);
       setStreetName("");
+      if (!regionSwitchingRef.current) releaseLocatedRegion();
       return;
     }
+
+    const applyStreets = (list: DistrictRef[]) => {
+      setStreets(list);
+      const pending = pendingStreetRef.current;
+      pendingStreetRef.current = null;
+      setStreetName(matchStreetName(list, pending));
+      finishRegionSwitch();
+      releaseLocatedRegion();
+    };
+
+    const cached = streetCacheRef.current.get(districtCode);
+    if (cached) {
+      applyStreets(cached);
+      return;
+    }
+
+    setStreets([]);
+    if (pendingStreetRef.current == null) setStreetName("");
 
     let cancelled = false;
     api
       .getDistrictStreets(districtCode)
       .then((list) => {
         if (cancelled) return;
-        setStreets(list);
-        const pending = pendingStreetRef.current;
-        pendingStreetRef.current = null;
-        if (pending == null) {
-          setStreetName("");
-        } else {
-          setStreetName(list.some((item) => item.name === pending) ? pending : "");
-        }
-        releaseLocatedRegion();
+        streetCacheRef.current.set(districtCode, list);
+        applyStreets(list);
       })
       .catch((err) => {
         console.error(err);
+        finishRegionSwitch();
         releaseLocatedRegion();
       });
 
     return () => {
       cancelled = true;
     };
-  }, [districtCode, releaseLocatedRegion]);
+  }, [districtCode, finishRegionSwitch, releaseLocatedRegion]);
 
   useEffect(() => {
     if (!selectedPoi) return;
@@ -814,6 +976,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           }
         }
       } else {
+        setPois([]);
         setLoadingPois(true);
       }
 
@@ -874,9 +1037,8 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   }, [cacheOnly, cityCode]);
 
   useEffect(() => {
-    if (cacheOnly || !cityCode) return;
-    const district = pendingDistrictRef.current || districtCode || undefined;
-    api.ensureCityPoi(cityCode, false, false, district).catch(console.error);
+    if (cacheOnly || !cityCode || !districtCode) return;
+    api.ensureCityPoi(cityCode, false, false, districtCode).catch(console.error);
   }, [cacheOnly, cityCode, districtCode]);
 
   const loadRoutes = async (
@@ -1000,6 +1162,8 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   const rememberCity = useCallback((city: { code: string; name: string }, province: string) => {
     if (!city.code) return;
     setRecentCities((prev) => {
+      const last = prev[prev.length - 1];
+      if (last?.code === city.code && last.provinceName === province) return prev;
       const next = pushRecentCity(prev, {
         code: city.code,
         name: city.name,
@@ -1015,14 +1179,12 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       if (pendingFocusPoiRef.current) return;
       const picked = fallbackCity(provinces);
       if (!picked) return;
-      pendingDistrictRef.current = null;
-      pendingStreetRef.current = null;
-      setAwaitingRegion(false);
-      setGpsCenter(null);
+      beginManualRegionSwitch(picked.code);
       setProvinceName(picked.provinceName);
+      applyCachedCityFilters(picked.code);
       setCityCode(picked.code);
     },
-    [setAwaitingRegion],
+    [applyCachedCityFilters, beginManualRegionSwitch],
   );
 
   const applyResolvedLocation = useCallback(
@@ -1032,14 +1194,16 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
         resolved.province_name,
       );
       setProvinceName(resolved.province_name);
-      pendingDistrictRef.current = resolved.district_code || null;
+      const districtPreferred = resolved.district_code || "";
       const street = (resolved.street_name || "").trim();
-      pendingStreetRef.current = street || null;
+      const streetPreferred = street || (resolved.district_code ? null : "");
+      pendingDistrictRef.current = districtPreferred;
+      pendingStreetRef.current = streetPreferred;
       if (cityCodeRef.current === resolved.city_code) {
         if (districtsRef.current.length) {
           pendingDistrictRef.current = null;
           districtLoadGenRef.current += 1;
-          setDistrictCode(matchDistrictCode(districtsRef.current, resolved.district_code));
+          setDistrictCode(matchDistrictCode(districtsRef.current, districtPreferred));
         }
         const sameDistrict =
           !resolved.district_code || districtCodeRef.current === resolved.district_code;
@@ -1052,7 +1216,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           }
           if (!street) {
             pendingStreetRef.current = null;
-            setStreetName("");
+            setStreetName(matchStreetName(streetsRef.current, streetPreferred));
             releaseLocatedRegion();
             return;
           }
@@ -1105,30 +1269,34 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     selectedFocusIdRef.current = null;
     const requestId = ++locateRequestRef.current;
     locatingRef.current = true;
-    const hadGps = Boolean(gpsCenterRef.current);
-    if (!hadGps) {
-      beginLocateMove();
-      setLocating(true);
-    }
+    setLocating(true);
     setLocationError(null);
     try {
       const pos = await readExploreCoordinates({
-        amapKey: config.amap_key,
+        amapKey,
         getNativeLocation: () => api.getDeviceLocation(),
       });
-      const resolved = await api.resolveLocation(pos.longitude, pos.latitude);
       if (requestId !== locateRequestRef.current) return;
       const coarse = isCoarseExploreLocation(pos);
+      const nextCenter: [number, number] = [pos.longitude, pos.latitude];
+      if (!coarse) {
+        setGpsCenter(nextCenter);
+        setGpsSelected(true);
+        setCityCenter(nextCenter);
+        setRecenterToken(requestId);
+      }
+
+      const resolved = await api.resolveLocation(pos.longitude, pos.latitude);
+      if (requestId !== locateRequestRef.current) return;
       const applied = coarse
         ? { ...resolved, district_code: "", district_name: "", street_name: "" }
         : resolved;
-      const nextCenter: [number, number] = [pos.longitude, pos.latitude];
       if (!coarse && alreadyAtLocation(applied, nextCenter)) {
         releaseLocatedRegion();
         setGpsSelected(true);
         return;
       }
-      if (hadGps) beginLocateMove();
+      beginLocateMove();
       setSelectedPoi(null);
       if (coarse) {
         setGpsCenter(null);
@@ -1162,7 +1330,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
     applyFallbackCity,
     applyResolvedLocation,
     beginLocateMove,
-    config.amap_key,
+    amapKey,
     releaseLocatedRegion,
     showToast,
   ]);
@@ -1261,7 +1429,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   useEffect(() => {
     if (!active || !regions.length) return;
     if (pendingFocusPoiRef.current) return;
-    if (cacheOnly) {
+    if (!mapEnabled) {
       if (!cityCodeRef.current) applyFallbackCity(regions);
       return;
     }
@@ -1278,29 +1446,42 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
       if (!cityCodeRef.current) applyFallbackCity(regions);
       return;
     }
+    if (!cityCodeRef.current) applyFallbackCity(regions);
     setShowConsentDialog(true);
-  }, [active, applyFallbackCity, cacheOnly, refreshPoisFromDb, regions, sessionDenied]);
+  }, [active, applyFallbackCity, mapEnabled, refreshPoisFromDb, regions, sessionDenied]);
 
   useEffect(() => {
     if (active) return;
     pendingFocusPoiRef.current = null;
   }, [active]);
 
+  useEffect(() => {
+    if (!cityCode) return;
+    const regionLocked =
+      Boolean(gpsCenter) || Boolean(selectedStreet) || Boolean(selectedDistrict);
+    if (!regionLocked && cityCenterCode !== cityCode) return;
+    const timer = window.setTimeout(() => {
+      setRecenterToken((token) => token + 1);
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [cityCenter, cityCenterCode, cityCode, gpsCenter, selectedDistrict, selectedStreet]);
+
   const selectRecentCity = (city: RecentCity) => {
-    pendingFocusPoiRef.current = null;
-    selectedFocusIdRef.current = null;
-    pendingDistrictRef.current = null;
-    pendingStreetRef.current = null;
-    setAwaitingRegion(false);
-    setGpsCenter(null);
+    beginManualRegionSwitch(city.code);
     setProvinceName(city.provinceName);
-    setStreetName("");
     if (cityCodeRef.current === city.code && districtsRef.current.length) {
       districtLoadGenRef.current += 1;
-      setDistrictCode(matchDistrictCode(districtsRef.current));
+      const nextDistrict = matchDistrictCode(districtsRef.current);
+      setDistrictCode(nextDistrict);
+      if (nextDistrict === districtCodeRef.current) {
+        setStreetName(matchStreetName(streetsRef.current));
+        finishRegionSwitch();
+      } else {
+        setStreetName("");
+      }
     } else {
+      applyCachedCityFilters(city.code);
       setCityCode(city.code);
-      setDistrictCode("");
     }
     rememberCity(city, city.provinceName);
   };
@@ -1326,7 +1507,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
   return (
     <div className="explore-page">
       {toast && <Toast key={toast.id} text={toast.text} onDone={dismissToast} />}
-      {cacheOnly ? <CacheOnlyHint /> : null}
+      {cacheOnly ? <CacheOnlyHint status={amapStatus} /> : null}
       <div className="explore-toolbar">
         <select
           className="explore-filter"
@@ -1334,15 +1515,24 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           disabled={locating && !provinceName}
           onChange={(e) => {
             const name = e.target.value;
-            pendingFocusPoiRef.current = null;
-            selectedFocusIdRef.current = null;
-            pendingDistrictRef.current = null;
-            pendingStreetRef.current = null;
-            setAwaitingRegion(false);
-            setGpsCenter(null);
-            setProvinceName(name);
             const firstCity = regions.find((p) => p.name === name)?.cities[0];
-            setCityCode(firstCity?.code || "");
+            const nextCity = firstCity?.code || "";
+            beginManualRegionSwitch(nextCity);
+            setProvinceName(name);
+            if (nextCity && nextCity === cityCodeRef.current && districtsRef.current.length) {
+              districtLoadGenRef.current += 1;
+              const nextDistrict = matchDistrictCode(districtsRef.current);
+              setDistrictCode(nextDistrict);
+              if (nextDistrict === districtCodeRef.current) {
+                setStreetName(matchStreetName(streetsRef.current));
+                finishRegionSwitch();
+              } else {
+                setStreetName("");
+              }
+            } else {
+              applyCachedCityFilters(nextCity);
+              setCityCode(nextCity);
+            }
             if (firstCity) rememberCity(firstCity, name);
           }}
         >
@@ -1359,20 +1549,14 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           disabled={locating && !cityCode}
           onChange={(e) => {
             const code = e.target.value;
-            pendingFocusPoiRef.current = null;
-            selectedFocusIdRef.current = null;
-            pendingDistrictRef.current = null;
-            pendingStreetRef.current = null;
-            setAwaitingRegion(false);
-            setGpsCenter(null);
+            beginManualRegionSwitch(code);
+            applyCachedCityFilters(code);
             setCityCode(code);
-            setDistrictCode("");
-            setStreetName("");
             const city = cities.find((item) => item.code === code);
             if (city) rememberCity(city, provinceName);
           }}
         >
-          <option value="">市</option>
+          {cities.some((c) => c.code === cityCode) ? null : <option value="">市</option>}
           {cities.map((c) => (
             <option key={c.code} value={c.code}>
               {c.name}
@@ -1393,6 +1577,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
             districtLoadGenRef.current += 1;
             setDistrictCode(e.target.value);
             setStreetName("");
+            if (!e.target.value) pendingStreetRef.current = "";
           }}
         >
           <option value="">{cityCode ? "全市" : "区"}</option>
@@ -1515,9 +1700,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
 
       <div className="explore-grid">
         <div className="explore-map-wrap">
-            {!cacheOnly ? (
+            {mapEnabled ? (
             <AmapView
-              amapKey={config.amap_key}
+              amapKey={amapKey}
               center={center}
               zoom={gpsCenter ? 14 : selectedStreet ? 13 : selectedDistrict ? 12 : 11}
               recenterToken={recenterToken}
@@ -1538,9 +1723,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                 未配置高德 API Key，地图不可用。下方仍可浏览已缓存景点。
               </div>
             )}
-            {!cityCode || poiListHidden ? (
+            {!cityCode || awaitingLocatedRegion ? (
               <div className="explore-map-overlay">
-                {poiListHidden ? "定位中…" : "请选择城市"}
+                {awaitingLocatedRegion ? "定位中…" : "请选择城市"}
               </div>
             ) : null}
             {availableKinds.length > 0 && (
@@ -1581,7 +1766,9 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
           <div className={`explore-panel-layer${panelTab === "qa" ? "" : " is-hidden"}`}>
             <ExploreQaPanel
               hasKey={Boolean(config.llm_api_key?.trim() && config.llm_model?.trim())}
-              amapKey={config.amap_key}
+              amapKey={amapKey}
+              amapStatus={amapStatus}
+              llmStatus={llmStatus}
               provinceName={provinceName}
               cityName={selectedCity?.name || ""}
               cityCode={cityCode}
@@ -1714,28 +1901,22 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                   {!routes.length && !loadingRoutes && (
                     <div className="empty-state">
                       <p>
-                        {cacheOnly
-                          ? "当前没有该景点的缓存路线"
-                          : Object.keys(errors).length
-                            ? "未能从路线平台获取结果"
-                            : "暂无匹配的徒步路线"}
+                        {Object.keys(errors).length
+                          ? "未能从路线平台获取结果"
+                          : "暂无匹配的徒步路线"}
                       </p>
                       <p className="muted" style={{ fontSize: "0.9rem", marginTop: 8 }}>
-                        {cacheOnly
-                          ? "填写高德 API Key 后可在线搜索两步路路线。"
-                          : Object.keys(errors).length
-                            ? "这不代表该地点一定没有路线，可能是两步路暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
-                            : "可尝试重新搜索，或到「路线」页用更宽泛的关键词搜索。"}
+                        {Object.keys(errors).length
+                          ? "这不代表该地点一定没有路线，可能是两步路暂时无法访问。可重新搜索，或到「路线」页手动搜索。"
+                          : "可尝试重新搜索，或到「路线」页用更宽泛的关键词搜索。"}
                       </p>
-                      {!cacheOnly ? (
-                        <button
-                          className="btn"
-                          style={{ marginTop: 12 }}
-                          onClick={() => loadRoutes(selectedPoi, true)}
-                        >
-                          重新搜索
-                        </button>
-                      ) : null}
+                      <button
+                        className="btn"
+                        style={{ marginTop: 12 }}
+                        onClick={() => loadRoutes(selectedPoi, true)}
+                      >
+                        重新搜索
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1745,14 +1926,14 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
             <>
               <div className="explore-poi-header">
                 <strong>
-                  {poiListHidden
+                  {awaitingLocatedRegion
                     ? "定位中…"
                     : loadingPois && !visiblePois.length
                       ? `${poiListTitle} · 加载中…`
                       : `${poiListTitle} · ${visiblePois.length} 个景点`}
                 </strong>
               </div>
-              {poiListHidden ? (
+              {awaitingLocatedRegion ? (
                 <div className="empty-state">正在定位…</div>
               ) : loadingPois && !visiblePois.length ? (
                 <div className="empty-state">正在加载景点…</div>
@@ -1762,7 +1943,7 @@ export function ExplorePage({ config, active = true, focusPoi = null }: Props) {
                     <ExplorePoiItem
                       key={poi.poi_id}
                       poi={poi}
-                      amapKey={config.amap_key}
+                      amapKey={amapKey}
                       onSelect={selectPoi}
                     />
                   ))}

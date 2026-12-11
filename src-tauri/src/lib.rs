@@ -30,9 +30,37 @@ pub fn run() {
             app.manage(AppState::new(app.handle().clone())?);
             let handle = app.handle().clone();
             allow_geolocation(&handle);
-            if let Err(err) = crate::poi::maybe_start_prefetch(handle) {
-                eprintln!("[poi] startup prefetch check failed: {err:#}");
-            }
+            tauri::async_runtime::spawn(async move {
+                match crate::poi::ensure_amap_status(&handle).await {
+                    Ok(status) => {
+                        if !status.reachable {
+                            eprintln!(
+                                "[amap] startup probe unreachable: {}",
+                                status.reason.unwrap_or_default()
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[amap] startup probe failed: {err:#}");
+                    }
+                }
+            });
+            let llm_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::explore_qa::ensure_llm_status(&llm_handle).await {
+                    Ok(status) => {
+                        if !status.reachable {
+                            eprintln!(
+                                "[llm] startup probe unreachable: {}",
+                                status.reason.unwrap_or_default()
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[llm] startup probe failed: {err}");
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -42,6 +70,8 @@ pub fn run() {
             commands::initialize_storage,
             commands::get_config,
             commands::save_config,
+            commands::check_amap_status,
+            commands::check_llm_status,
             commands::get_regions,
             commands::get_cached_regions,
             commands::locate_current_province,

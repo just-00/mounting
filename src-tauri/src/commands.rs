@@ -2,16 +2,17 @@ use crate::config;
 use crate::daily::{compute_daily_spot, resolve_city_codes};
 use crate::media;
 use crate::models::{
-    AppConfig, DailySpotResponse, DistrictRef, MediaRecord, NormalizedRoute, NoteRecord, PoiRecord,
-    RegionsData, ResolvedLocation, RouteDetail, RouteRecord, RouteSearchResponse, SetupStatus,
-    SpotRecord, TwoBuluSessionStatus,
+    AmapStatus, AppConfig, DailySpotResponse, DistrictRef, LlmStatus, MediaRecord, NormalizedRoute,
+    NoteRecord, PoiRecord, RegionsData, ResolvedLocation, RouteDetail, RouteRecord,
+    RouteSearchResponse, SetupStatus, SpotRecord, TwoBuluSessionStatus,
 };
 use crate::poi::{
-    city_poi_caches_complete, district_poi_fetch_complete, filter_explore_subsidiaries,
+    bundled_city_districts, bundled_district_streets, city_poi_caches_complete,
+    district_poi_fetch_complete, ensure_amap_status, filter_explore_subsidiaries,
     filter_explore_subsidiaries_with, filter_primary_pois, load_city_center, load_city_districts,
-    load_district_streets, locate_province_from_amap, maybe_start_prefetch, median_poi_center,
-    normalize_poi_cover, resolve_location as resolve_location_from_amap, spawn_city_poi_fetch_with,
-    spawn_prefetch,
+    load_district_streets, locate_province_from_amap, mark_amap_session_dead, maybe_start_prefetch,
+    median_poi_center, normalize_poi_cover, resolve_location as resolve_location_from_amap,
+    spawn_city_poi_fetch_with, spawn_prefetch, write_city_districts_cache,
 };
 use crate::routes;
 use crate::state::AppState;
@@ -71,17 +72,39 @@ pub fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 
 #[tauri::command]
 pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
-    let old_recommendation = state
-        .with_config(|c| c.recommendation.clone())
+    let (old_recommendation, old_key, old_llm) = state
+        .with_config(|c| {
+            (
+                c.recommendation.clone(),
+                c.amap_key.trim().to_string(),
+                crate::config::llm_fingerprint(c),
+            )
+        })
         .map_err(|e| e.to_string())?;
     state
         .update_config(config.clone())
         .map_err(|e| e.to_string())?;
-    if config.recommendation != old_recommendation && !config.amap_key.trim().is_empty() {
+    if old_key != config.amap_key.trim() {
+        state.invalidate_amap_status();
+    }
+    if old_llm != crate::config::llm_fingerprint(&config) {
+        state.invalidate_llm_status();
+    }
+    if config.recommendation != old_recommendation && !state.effective_amap_key().is_empty() {
         let city_codes = resolve_city_codes(&state.regions, &config.recommendation);
         spawn_prefetch(state.app.clone(), city_codes);
     }
     Ok(config)
+}
+
+#[tauri::command]
+pub async fn check_amap_status(app: AppHandle) -> Result<AmapStatus, String> {
+    ensure_amap_status(&app).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_llm_status(app: AppHandle) -> Result<LlmStatus, String> {
+    crate::explore_qa::ensure_llm_status(&app).await
 }
 
 #[tauri::command]
@@ -134,13 +157,17 @@ pub async fn locate_current_province(
     } else {
         let key = match amap_key.filter(|k| !k.trim().is_empty()) {
             Some(key) => key,
-            None => state
-                .with_config(|c| c.amap_key.clone())
-                .map_err(|e| e.to_string())?,
+            None => state.amap_key(),
         };
+        if key.trim().is_empty() {
+            return Err("请先填写高德 API Key".into());
+        }
         locate_province_from_amap(&key, longitude, latitude)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| {
+                mark_amap_session_dead(&state.app, &e.to_string());
+                e.to_string()
+            })?
     };
     crate::regions::match_province_name(&provinces, &raw)
         .ok_or_else(|| format!("未能匹配到推荐省份：{raw}"))
@@ -207,12 +234,13 @@ pub async fn get_city_center(
         .with_db(|db| db.get_pois_by_city(&city_code))
         .ok()
         .and_then(|pois| median_poi_center(&pois));
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
+    let amap_key = state.effective_amap_key();
     load_city_center(&root, &amap_key, &city_code, from_pois)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            mark_amap_session_dead(&state.app, &e.to_string());
+            e.to_string()
+        })
 }
 
 #[tauri::command]
@@ -221,12 +249,34 @@ pub async fn get_city_districts(
     city_code: String,
 ) -> Result<Vec<DistrictRef>, String> {
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
-    load_city_districts(&root, &amap_key, &city_code)
+    let cache_only = state.is_cache_only();
+    let amap_key = state.effective_amap_key();
+    let mut list = load_city_districts(&root, &amap_key, &city_code)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            mark_amap_session_dead(&state.app, &e.to_string());
+            e.to_string()
+        })?;
+    if list.is_empty() {
+        if let Some(bundled) = bundled_city_districts(&state.app, &city_code) {
+            let _ = write_city_districts_cache(&root, &city_code, &bundled);
+            list = bundled;
+        }
+    }
+    if cache_only {
+        let codes = state
+            .with_db(|db| db.list_cached_district_codes(&city_code))
+            .map_err(|e| e.to_string())?;
+        let filtered: Vec<_> = list
+            .iter()
+            .filter(|district| codes.contains(&district.code))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            list = filtered;
+        }
+    }
+    Ok(list)
 }
 
 #[tauri::command]
@@ -238,12 +288,17 @@ pub async fn get_district_streets(
         return Ok(Vec::new());
     }
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
-    load_district_streets(&root, &amap_key, &district_code)
+    let amap_key = state.effective_amap_key();
+    let list = load_district_streets(&root, &amap_key, &district_code)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            mark_amap_session_dead(&state.app, &e.to_string());
+            e.to_string()
+        })?;
+    if !list.is_empty() {
+        return Ok(list);
+    }
+    Ok(bundled_district_streets(&state.app, &district_code).unwrap_or_default())
 }
 
 #[tauri::command]
@@ -252,9 +307,10 @@ pub async fn resolve_location(
     longitude: f64,
     latitude: f64,
 ) -> Result<ResolvedLocation, String> {
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
+    let amap_key = state.amap_key();
+    if amap_key.is_empty() {
+        return Err("请先填写高德 API Key".into());
+    }
     resolve_location_from_amap(&state.regions, &amap_key, longitude, latitude)
         .await
         .map_err(|e| e.to_string())
@@ -271,47 +327,39 @@ pub fn ensure_city_poi(
     let rebuild = rebuild.unwrap_or(false);
     let background = background.unwrap_or(false);
     let root = state.storage_root().map_err(|e| e.to_string())?;
-    let amap_key = state
-        .with_config(|c| c.amap_key.clone())
-        .map_err(|e| e.to_string())?;
+    let amap_key = state.effective_amap_key();
     if amap_key.trim().is_empty() {
-        let existing = state
-            .with_db(|db| db.get_pois_by_city(&city_code))
+        let count = state
+            .with_db(|db| db.count_pois_by_city(&city_code))
             .map_err(|e| e.to_string())?;
-        eprintln!(
-            "[poi] {:<8} city     {city_code} spots={} fetch=skip no-amap-key",
-            "cached",
-            existing.len()
-        );
-        return Ok(existing.len());
+        eprintln!("[poi] {:<8} city     {city_code} spots={count} fetch=skip no-amap-key", "cached");
+        return Ok(count);
     }
     let district = district_code
         .as_deref()
         .map(str::trim)
         .filter(|code| !code.is_empty());
     if !rebuild && city_poi_caches_complete(&root, &city_code) {
-        let existing = state
-            .with_db(|db| db.get_pois_by_city(&city_code))
+        let count = state
+            .with_db(|db| db.count_pois_by_city(&city_code))
             .map_err(|e| e.to_string())?;
         eprintln!(
-            "[poi] {:<8} city     {city_code} spots={} fetch=skip already-complete",
-            "cached",
-            existing.len()
+            "[poi] {:<8} city     {city_code} spots={count} fetch=skip already-complete",
+            "cached"
         );
-        return Ok(existing.len());
+        return Ok(count);
     }
     if !rebuild {
         if let Some(district) = district {
             if district_poi_fetch_complete(&root, &city_code, district) {
-                let existing = state
-                    .with_db(|db| db.get_pois_by_city(&city_code))
+                let count = state
+                    .with_db(|db| db.count_pois_by_city(&city_code))
                     .map_err(|e| e.to_string())?;
                 eprintln!(
-                    "[poi] {:<8} district {city_code}/{district} spots={} fetch=skip already-complete",
-                    "cached",
-                    existing.len()
+                    "[poi] {:<8} district {city_code}/{district} spots={count} fetch=skip already-complete",
+                    "cached"
                 );
-                return Ok(existing.len());
+                return Ok(count);
             }
         }
     }
@@ -333,6 +381,12 @@ pub fn ensure_poi_prefetch(state: State<'_, AppState>) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn start_poi_prefetch(state: State<'_, AppState>) -> Result<(), String> {
+    if state.effective_amap_key().is_empty() {
+        return Err(state
+            .current_amap_status()
+            .reason
+            .unwrap_or_else(|| "高德 API 无法连通".into()));
+    }
     let recommendation = state
         .with_config(|c| c.recommendation.clone())
         .map_err(|e| e.to_string())?;
@@ -343,9 +397,10 @@ pub fn start_poi_prefetch(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_daily_spot(state: State<'_, AppState>) -> Result<DailySpotResponse, String> {
-    let (recommendation, cache_only) = state
-        .with_config(|c| (c.recommendation.clone(), c.amap_key.trim().is_empty()))
+    let recommendation = state
+        .with_config(|c| c.recommendation.clone())
         .map_err(|e| e.to_string())?;
+    let cache_only = state.is_cache_only();
     state
         .with_db(|db| compute_daily_spot(db, &state.regions, &recommendation, cache_only))
         .map_err(|e| e.to_string())
@@ -362,9 +417,6 @@ pub async fn search_routes(
     let force_refresh = force_refresh.unwrap_or(false);
     let page = page.unwrap_or(1).max(1);
     let sort_type = sort_type.unwrap_or_else(|| "0".into());
-    let cache_only = state
-        .with_config(|c| c.amap_key.trim().is_empty())
-        .map_err(|e| e.to_string())?;
     let providers: HashMap<String, bool> = state
         .with_config(|c| {
             c.route_providers
@@ -389,7 +441,7 @@ pub async fn search_routes(
         &storage_root,
         page,
         &sort_type,
-        cache_only,
+        false,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -411,9 +463,6 @@ pub async fn get_route_detail(
     force_refresh: Option<bool>,
 ) -> Result<RouteDetail, String> {
     let force_refresh = force_refresh.unwrap_or(false);
-    let cache_only = state
-        .with_config(|c| c.amap_key.trim().is_empty())
-        .map_err(|e| e.to_string())?;
     let cache = {
         let guard = state.route_cache.lock().unwrap();
         guard
@@ -429,7 +478,7 @@ pub async fn get_route_detail(
         source_url.as_deref(),
         force_refresh,
         &storage_root,
-        cache_only,
+        false,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -643,10 +692,6 @@ pub fn complete_onboarding(
     state
         .init_storage(&root, config.clone())
         .map_err(|e| e.to_string())?;
-    if !config.amap_key.trim().is_empty() {
-        let city_codes = crate::daily::resolve_city_codes(&state.regions, &config.recommendation);
-        spawn_prefetch(state.app.clone(), city_codes);
-    }
     Ok(config)
 }
 

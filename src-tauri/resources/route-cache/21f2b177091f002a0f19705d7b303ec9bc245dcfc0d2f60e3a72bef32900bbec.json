@@ -1,0 +1,96 @@
+{
+  "fetched_at": "2026-12-11T06:55:43.480540900+00:00",
+  "expires_at": "2026-12-26T06:55:43.480540900+00:00",
+  "data": {
+    "route": {
+      "id": "2bulu:z2uBOvZ9KzLp%252FR2KBg5Tzw%253D%253D",
+      "provider": "2bulu",
+      "external_id": "z2uBOvZ9KzLp%252FR2KBg5Tzw%253D%253D",
+      "title": "【步行】南京玄武湖一圈加爱心",
+      "distance": 11.88,
+      "elevation_gain": 122.0,
+      "duration": "02:35:23",
+      "difficulty": null,
+      "cover_url": null,
+      "track_preview_url": null,
+      "source_url": "https://www.2bulu.com/track/t-z2uBOvZ9KzLp%252FR2KBg5Tzw%253D%253D.htm",
+      "popularity": null,
+      "location": null,
+      "author": "cai08",
+      "published_at": "2026-05-14 12:18:59",
+      "likes": 12,
+      "collections": 5,
+      "favorited": false,
+      "visited": false,
+      "route_id": null
+    },
+    "track_no": "42237008",
+    "activity_type": "【步行】",
+    "moving_duration": "02:35:23",
+    "avg_speed": "4.59 km/h",
+    "max_elevation": "21 m",
+    "description": null,
+    "tags": [
+      "徒步"
+    ],
+    "photos": [],
+    "stats": [
+      {
+        "label": "总里程",
+        "value": "11.88 km"
+      },
+      {
+        "label": "运动耗时",
+        "value": "02:35:23"
+      },
+      {
+        "label": "运动均速",
+        "value": "4.59 km/h"
+      },
+      {
+        "label": "最高海拔",
+        "value": "21 m"
+      },
+      {
+        "label": "累计爬升",
+        "value": "122 m"
+      },
+      {
+        "label": "轨迹编号",
+        "value": "42237008"
+      },
+      {
+        "label": "作者",
+        "value": "cai08"
+      },
+      {
+        "label": "赞",
+        "value": "12"
+      },
+      {
+        "label": "收藏",
+        "value": "5"
+      },
+      {
+        "label": "标注点",
+        "value": "13"
+      }
+    ],
+    "waypoints": [
+      {
+        "name": "玄武湖景区-商店",
+        "distance": "0km",
+        "recorded_at": "2026-05-14 12:18:59",
+        "photo_url": null,
+        "kind": "start"
+      },
+      {
+        "name": "金陵迈多多黄金鸡柳",
+        "distance": "11.88km",
+        "recorded_at": "2026-05-14 14:54:32",
+        "photo_url": null,
+        "kind": "end"
+      }
+    ]
+  }
+}

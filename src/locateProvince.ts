@@ -2,6 +2,7 @@ import { preloadAmapScript } from "./components/AmapView";
 import {
   LOCATE_TIMEOUTS_MS,
   shouldTryBrowserGeolocation,
+  shouldTryNativeLocation,
   withTimeout,
 } from "./locateAttempts";
 
@@ -118,27 +119,70 @@ export function geolocationErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err || "浏览器定位失败");
 }
 
+function requestBrowserCoordinates(options: PositionOptions): Promise<GeoPoint> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("浏览器定位不可用"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          longitude: pos.coords.longitude,
+          latitude: pos.coords.latitude,
+          accuracyMeters: pos.coords.accuracy,
+          source: "browser",
+        }),
+      (err) => reject(new Error(geolocationErrorMessage(err))),
+      options,
+    );
+  });
+}
+
+export async function resolveBrowserCoordinates(
+  getQuick: () => Promise<GeoPoint>,
+  getPrecise: () => Promise<GeoPoint>,
+): Promise<GeoPoint> {
+  let quick: GeoPoint | null = null;
+  try {
+    quick = await getQuick();
+    if (!isCoarseExploreLocation(quick)) {
+      return { ...quick, source: quick.source ?? "browser" };
+    }
+  } catch {
+    // Fall through to a high-accuracy fix.
+  }
+  try {
+    const precise = await getPrecise();
+    return { ...precise, source: precise.source ?? "browser" };
+  } catch (error) {
+    if (quick) return { ...quick, source: quick.source ?? "browser" };
+    throw error;
+  }
+}
+
 export function getBrowserCoordinates(): Promise<GeoPoint> {
-  return withTimeout(
-    new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error("浏览器定位不可用"));
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (pos) =>
-          resolve({
-            longitude: pos.coords.longitude,
-            latitude: pos.coords.latitude,
-            accuracyMeters: pos.coords.accuracy,
-            source: "browser",
-          }),
-        (err) => reject(new Error(geolocationErrorMessage(err))),
-        { enableHighAccuracy: true, timeout: 8_000, maximumAge: 0 },
-      );
-    }),
-    LOCATE_TIMEOUTS_MS.browser,
-    "浏览器定位",
+  return resolveBrowserCoordinates(
+    () =>
+      withTimeout(
+        requestBrowserCoordinates({
+          enableHighAccuracy: false,
+          timeout: LOCATE_TIMEOUTS_MS.browserQuick,
+          maximumAge: 60_000,
+        }),
+        LOCATE_TIMEOUTS_MS.browserQuick,
+        "浏览器定位",
+      ),
+    () =>
+      withTimeout(
+        requestBrowserCoordinates({
+          enableHighAccuracy: true,
+          timeout: LOCATE_TIMEOUTS_MS.browserPrecise,
+          maximumAge: 0,
+        }),
+        LOCATE_TIMEOUTS_MS.browserPrecise,
+        "浏览器定位",
+      ),
   );
 }
 
@@ -146,26 +190,31 @@ export async function readExploreCoordinates(options: {
   amapKey: string;
   getNativeLocation: () => Promise<GeoPoint>;
   getBrowserLocation?: () => Promise<GeoPoint>;
+  getPreciseBrowserLocation?: () => Promise<GeoPoint>;
   getAmapLocation?: (amapKey: string) => Promise<GeoPoint>;
   userAgent?: string;
 }): Promise<GeoPoint> {
   let lastError: unknown = new Error("定位失败");
 
-  try {
-    const point = await withTimeout(
-      options.getNativeLocation(),
-      LOCATE_TIMEOUTS_MS.native,
-      "系统定位",
-    );
-    return { ...point, source: point.source ?? "native" };
-  } catch (error) {
-    lastError = error;
+  if (shouldTryNativeLocation(options.userAgent)) {
+    try {
+      const point = await withTimeout(
+        options.getNativeLocation(),
+        LOCATE_TIMEOUTS_MS.native,
+        "系统定位",
+      );
+      return { ...point, source: point.source ?? "native" };
+    } catch (error) {
+      lastError = error;
+    }
   }
 
   if (shouldTryBrowserGeolocation(options.userAgent)) {
     try {
       const getBrowser = options.getBrowserLocation ?? getBrowserCoordinates;
-      const point = await withTimeout(getBrowser(), LOCATE_TIMEOUTS_MS.browser, "浏览器定位");
+      const point = options.getPreciseBrowserLocation
+        ? await resolveBrowserCoordinates(getBrowser, options.getPreciseBrowserLocation)
+        : await withTimeout(getBrowser(), LOCATE_TIMEOUTS_MS.browser, "浏览器定位");
       return { ...point, source: point.source ?? "browser" };
     } catch (error) {
       lastError = error;

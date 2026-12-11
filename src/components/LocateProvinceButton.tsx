@@ -5,37 +5,45 @@ import {
   LOCATE_TIMEOUTS_MS,
   runLocateAttempts,
   shouldTryBrowserGeolocation,
+  shouldTryNativeLocation,
   type LocateAttempt,
 } from "../locateAttempts";
 import { getBrowserCoordinates, locateRawProvince } from "../locateProvince";
 
 interface Props {
   amapKey: string;
+  unavailableMessage?: string;
   onLocated: (province: string) => void;
   onError: (message: string) => void;
 }
 
-export function LocateProvinceButton({ amapKey, onLocated, onError }: Props) {
+export function LocateProvinceButton({
+  amapKey,
+  unavailableMessage,
+  onLocated,
+  onError,
+}: Props) {
   const [loading, setLoading] = useState(false);
 
   const locate = async () => {
     const key = amapKey.trim();
     if (!key) {
-      onError("请先填写高德 API Key");
+      onError(unavailableMessage || "请先填写高德 API Key");
       return;
     }
     setLoading(true);
     try {
-      const attempts: LocateAttempt[] = [
-        {
+      const attempts: LocateAttempt[] = [];
+      if (shouldTryNativeLocation()) {
+        attempts.push({
           name: "native",
           timeoutMs: LOCATE_TIMEOUTS_MS.native,
           run: async () => {
             const coords = await api.getDeviceLocation();
             return api.locateCurrentProvince(key, coords.longitude, coords.latitude);
           },
-        },
-      ];
+        });
+      }
       if (shouldTryBrowserGeolocation()) {
         attempts.push({
           name: "browser",

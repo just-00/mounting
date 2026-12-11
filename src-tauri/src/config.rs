@@ -76,7 +76,8 @@ pub fn load_config(root: &Path) -> Result<AppConfig> {
     config.amap_key = config.amap_key.trim().to_string();
     normalize_llm_config(&mut config);
     let renamed = normalize_app_name(&mut config);
-    if renamed {
+    let filled = fill_default_recommendation(&mut config);
+    if renamed || filled {
         let _ = save_config(root, &config);
     }
     Ok(config)
@@ -104,6 +105,14 @@ pub fn ensure_storage_layout(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn fill_default_recommendation(config: &mut AppConfig) -> bool {
+    if !config.recommendation.provinces.is_empty() {
+        return false;
+    }
+    config.recommendation = RecommendationConfig::default();
+    true
+}
+
 fn is_legacy_default_app_name(name: &str) -> bool {
     let name = name.trim();
     name.is_empty()
@@ -125,6 +134,15 @@ fn normalize_llm_config(config: &mut AppConfig) {
     config.llm_model = config.llm_model.trim().to_string();
 }
 
+pub fn llm_fingerprint(config: &AppConfig) -> String {
+    format!(
+        "{}|{}|{}",
+        config.llm_api_key.trim(),
+        config.llm_model.trim(),
+        config.llm_base_url.trim()
+    )
+}
+
 fn seed_two_bulu_cookies(root: &Path) -> Result<()> {
     crate::routes::two_bulu::try_seed_cookies(root)
 }
@@ -139,6 +157,17 @@ pub fn media_root(root: &Path) -> PathBuf {
 
 pub fn cache_root(root: &Path) -> PathBuf {
     root.join("cache")
+}
+
+pub fn crate_dir() -> PathBuf {
+    #[cfg(debug_assertions)]
+    {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        PathBuf::new()
+    }
 }
 
 #[cfg(test)]
@@ -177,5 +206,22 @@ mod tests {
         assert_eq!(config.llm_api_key, "old-key");
         assert_eq!(config.llm_base_url, "");
         assert_eq!(config.llm_model, "glm-4.7-flash");
+    }
+
+    #[test]
+    fn empty_recommendation_fills_shanghai_jiangsu_zhejiang() {
+        let mut config = AppConfig::default();
+        config.recommendation.provinces.clear();
+        config.recommendation.cities.clear();
+        assert!(fill_default_recommendation(&mut config));
+        assert_eq!(
+            config.recommendation.provinces,
+            vec!["上海市", "江苏省", "浙江省"]
+        );
+        assert_eq!(
+            config.recommendation.cities.get("江苏省").unwrap(),
+            &vec!["全部".to_string()]
+        );
+        assert!(!fill_default_recommendation(&mut config));
     }
 }
